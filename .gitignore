@@ -1,0 +1,14 @@
+# Dependencies / build output
+node_modules/
+*.log
+*.tmp
+
+# Local runtime data (never commit a user's database)
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Build placeholders
+.DS_Store
+Thumbs.db
