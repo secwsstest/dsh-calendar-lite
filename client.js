@@ -2094,7 +2094,12 @@
         if (Array.isArray(data.holidays)) setHolidays(data.holidays);
         if (typeof data.dataPath === 'string') setDataPath(data.dataPath);
       } catch (e) {
-        showMessage(String((e && e.message) || e));
+        const text = String((e && e.message) || e);
+        if (/HTTP 404|unknown|not found/i.test(text)) {
+          showMessage('日历插件未加载：请在「插件」里确认已启用；若刚升级过 DSH，可能需要更新插件版本');
+        } else {
+          showMessage(text);
+        }
       }
     }
 

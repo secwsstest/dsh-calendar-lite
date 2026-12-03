@@ -63,6 +63,12 @@
 
 会自动拆成两条已完成任务，并回显记录结果。规则见 `skills/cltask/SKILL.md`。
 
+## 兼容性与升级
+
+- 需要 DeepSeek Harness `0.2.x`（见 `package.json` 的 `engines.dsh`）；大版本升级后不满足范围时，插件管理器会拦截安装，不会装进去把 DSH 拖垮；
+- 升级 DSH 后如果日历没出现：先到「插件」里确认插件是启用状态，再尝试更新本插件；
+- 最坏情况只是**日历不显示**（插件自身加载失败并在插件页留下诊断），不会影响 DSH 的其他功能。
+
 ## 数据与隐私
 
 - 数据只存在本机，SQLite 文件：`<DSH_HOME>/storages/calendar-lite/calendar-lite.db`；
