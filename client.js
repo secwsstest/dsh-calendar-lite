@@ -36,8 +36,8 @@
   }
 
   const SEED_TAGS = [
-    '技术支持', '云资源创建', '网络配置', '安全相关', '机房巡检',
-    '公司项目', '设备故障', '设备升级', '其他事项',
+    '工作', '个人', '学习', '生活', '重要',
+    '一般', '待办', '回顾', '其他',
   ];
 
   /* ---------------------------------------------------------------- dates */
@@ -1988,7 +1988,7 @@
     );
 
     const dataPane = h('div', { style: S.settingsPane },
-      row('数据位置', h('button', { style: S.btnGhost, onClick: props.onOpenDir }, '打开目录'), 'C:\\Users\\jscsz\\.dsh\\storages\\calendar-lite\\data.json'),
+      row('数据位置', h('button', { style: S.btnGhost, onClick: props.onOpenDir }, '打开目录'), props.dataPath || 'SQLite 数据库位于 DSH 的 storages 目录'),
       row('更新节假日数据', h('button', { style: S.btnGhost, onClick: props.onRefreshHolidays }, '更新'), '联网抓取今年与明年的节假日安排'),
       row('导出 JSON', h('button', { style: S.btnGhost, onClick: props.onExportJson }, '导出'), '包含全部任务、标签与设置'),
       row('导出 CSV', h('button', { style: S.btnGhost, onClick: props.onExportCsv }, '导出'), '可用 Excel 直接打开')
@@ -2023,6 +2023,7 @@
     const [uiSettings, setUiSettings] = useState(readSettings);
     const [dataSettings, setDataSettings] = useState({ trashRetentionDays: 0 });
     const [holidays, setHolidays] = useState([]);
+    const [dataPath, setDataPath] = useState('');
     const [festivalPanel, setFestivalPanel] = useState(null);
     const [items, setItems] = useState([]);
     const [tags, setTags] = useState(SEED_TAGS);
@@ -2084,6 +2085,7 @@
         if (Array.isArray(data.tags) && data.tags.length) setTags(data.tags);
         if (data.settings && typeof data.settings === 'object') setDataSettings(data.settings);
         if (Array.isArray(data.holidays)) setHolidays(data.holidays);
+        if (typeof data.dataPath === 'string') setDataPath(data.dataPath);
       } catch (e) {
         setError(String((e && e.message) || e));
       }
@@ -3011,6 +3013,7 @@
                 ? h(SettingsView, {
                     settings: uiSettings,
                     dataSettings: dataSettings,
+                    dataPath: dataPath,
                     onChange: updateSettings,
                     onTrashRetention: setTrashRetention,
                     onOpenDir: openDataDir,

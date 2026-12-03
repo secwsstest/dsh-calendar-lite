@@ -62,15 +62,15 @@ const MAX_TAG_POOL = 50;
 const MAX_BODY = 256 * 1024;
 
 const SEED_TAGS = [
-  '技术支持',
-  '云资源创建',
-  '网络配置',
-  '安全相关',
-  '机房巡检',
-  '公司项目',
-  '设备故障',
-  '设备升级',
-  '其他事项',
+  '工作',
+  '个人',
+  '学习',
+  '生活',
+  '重要',
+  '一般',
+  '待办',
+  '回顾',
+  '其他',
 ];
 
 /**
@@ -595,7 +595,15 @@ function listState(query) {
     }
     if (row.tag_name) item.tags.push(row.tag_name);
   }
-  return { ok: true, version: VERSION, tags: listTags(), items: Array.from(map.values()), settings: readSettings(), holidays: listHolidays() };
+  return {
+    ok: true,
+    version: VERSION,
+    tags: listTags(),
+    items: Array.from(map.values()),
+    settings: readSettings(),
+    holidays: listHolidays(),
+    dataPath: DB_FILE,
+  };
 }
 
 /* ------------------------------------------------------------------ mutate */

@@ -18,7 +18,7 @@
 │   ├─ 摘要默认范围       [本周 ▾]
 │   └─ 回收站自动清理     [永不 ▾]
 ├─ 数据
-│   ├─ 数据位置  C:\Users\jscsz\.dsh\storages\calendar-lite\data.json  [打开目录]
+│   ├─ 数据位置  <DSH_HOME>\storages\calendar-lite\calendar-lite.db  [打开目录]
 │   ├─ 导出               [JSON] [CSV]
 │   ├─ 从滴答导入          [导入]
 │   └─ 清空所有数据        [清空]（二次确认）
