@@ -2397,7 +2397,12 @@
       const el = scrollRef.current;
       const node = sectionNode(sections[index]);
       if (!el || !node) return;
-      el.scrollTo({ top: Math.max(0, node.offsetTop), behavior: smooth ? 'smooth' : 'auto' });
+      // Leave room for the sticky weekday bar, otherwise the section's first row
+      // is cut in half under it.
+      const elRect = el.getBoundingClientRect();
+      const nodeRect = node.getBoundingClientRect();
+      const top = el.scrollTop + (nodeRect.top - elRect.top) - WEEK_H;
+      el.scrollTo({ top: Math.max(0, top), behavior: smooth ? 'smooth' : 'auto' });
       setCurrentSection(index);
     }
 
