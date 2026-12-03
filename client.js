@@ -15,6 +15,7 @@
   var h = null;
   var useState = null;
   var useEffect = null;
+  var useLayoutEffect = null;
   var useMemo = null;
   var useRef = null;
 
@@ -2057,6 +2058,12 @@
     const suppressClickRef = useRef(0);
     const [drag, setDrag] = useState(null);
     const sectionRefs = useRef({});
+
+    // Section DOM nodes are keyed by year-month: month ranges grow by prepending
+    // sections, so index-based refs would silently point at the wrong month.
+    function sectionNode(sec) {
+      return sec ? sectionRefs.current[sec.year + '-' + sec.month] || null : null;
+    }
     const timerRef = useRef(null);
     const programmaticRef = useRef(false);
 
@@ -2136,17 +2143,36 @@
     // Search is a transient destination: leaving from it should land back on the calendar.
     useEffect(function () { writeUi({ view: view === 'search' ? 'calendar' : view }); }, [view]);
 
+    const restoringRef = useRef(false);
+    // Restore the saved scroll offset once per view entry, not on every sections
+    // change (month-range extension must keep the user's position).
+    const didRestoreRef = useRef(false);
+
+    useEffect(function () {
+      didRestoreRef.current = false;
+    }, [view]);
+
     useEffect(function () {
       if (view !== 'calendar') return undefined;
       const el = scrollRef.current;
       if (!el) return undefined;
-      // Coming back from another view: restore where the user was; first mount: today.
-      if (calendarScrollRef.current > 0) {
-        el.scrollTop = calendarScrollRef.current;
-      } else {
-        scrollToSection(todayIndex, false);
+      let restoreTimer = null;
+      if (!didRestoreRef.current) {
+        didRestoreRef.current = true;
+        // Coming back from another view: restore where the user was; first mount: today.
+        if (calendarScrollRef.current > 0) {
+          // Restoring must not look like a scroll: no month label, no scroll state.
+          restoringRef.current = true;
+          el.scrollTop = calendarScrollRef.current;
+          setScrolling(false);
+          setMonthPhase(0);
+          restoreTimer = setTimeout(function () { restoringRef.current = false; }, 120);
+        } else {
+          scrollToSection(todayIndex, false);
+        }
       }
       function onScroll() {
+        if (restoringRef.current) return;
         const userScroll = !programmaticRef.current;
         if (userScroll) snapAnimRef.current += 1; // a real scroll cancels a wheel animation
         calendarScrollRef.current = el.scrollTop;
@@ -2162,7 +2188,7 @@
         let best = currentSection;
         let bestHeight = -1;
         for (let i = 0; i < sections.length; i += 1) {
-          const node = sectionRefs.current[i];
+          const node = sectionNode(sections[i]);
           if (!node) continue;
           const top = node.offsetTop;
           const bottom = top + node.offsetHeight;
@@ -2173,11 +2199,11 @@
           }
         }
         setCurrentSection(best);
-        if (userScroll) {
-          // Endless canvas: extend the month range when nearing either edge.
-          if (el.scrollTop < 240) extendMonths('up');
-          else if (el.scrollTop > el.scrollHeight - el.clientHeight - 240) extendMonths('down');
-        }
+        // Endless canvas: extend when nearing either edge. This must also run for
+        // programmatic (wheel-animation) scrolling, otherwise the wheel never
+        // triggers the next month batch.
+        if (el.scrollTop < 240) extendMonths('up');
+        else if (el.scrollTop > el.scrollHeight - el.clientHeight - 240) extendMonths('down');
       }
       el.addEventListener('scroll', onScroll, { passive: true });
 
@@ -2185,6 +2211,14 @@
       // stop exactly there (no extra snap). Touchpads keep native scrolling.
       function onWheel(event) {
         const touchpad = event.deltaMode === 0 && Math.abs(event.deltaY) < 50;
+        // At an edge the scroll offset cannot change, so no scroll event would
+        // fire to trigger month extension — ask for it from the wheel itself.
+        const maxNow = el.scrollHeight - el.clientHeight;
+        if (event.deltaY < 0 && el.scrollTop <= ROW_H) {
+          if (extendMonths('up')) { event.preventDefault(); return; }
+        } else if (event.deltaY > 0 && el.scrollTop >= maxNow - ROW_H) {
+          if (extendMonths('down')) { event.preventDefault(); return; }
+        }
         if (touchpad) {
           // Touchpad: keep native scrolling, but once the gesture goes quiet
           // (fingers lifted, no wheel events) glide to the nearest whole row.
@@ -2200,8 +2234,13 @@
         }
         event.preventDefault();
         const max = el.scrollHeight - el.clientHeight;
-        const base = wheelTargetRef.current === null ? el.scrollTop : wheelTargetRef.current;
-        const next = Math.max(0, Math.min(max, base + (event.deltaY > 0 ? ROW_H : -ROW_H)));
+        const current = el.scrollTop;
+        const dir = event.deltaY > 0 ? 1 : -1;
+        const pending = wheelTargetRef.current;
+        // Direction reversal: if the pending target lies behind us, restart from the
+        // real position — otherwise the page jumps backward before moving forward.
+        const from = pending === null || (pending - current) * dir < 0 ? current : pending;
+        const next = Math.max(0, Math.min(max, from + dir * ROW_H));
         wheelTargetRef.current = next;
         animateScrollTo(el, next, 200);
       }
@@ -2211,6 +2250,8 @@
         el.removeEventListener('wheel', onWheel);
         if (timerRef.current) clearTimeout(timerRef.current);
         if (touchpadSnapRef.current) clearTimeout(touchpadSnapRef.current);
+        if (restoreTimer) clearTimeout(restoreTimer);
+        restoringRef.current = false;
       };
     }, [sections, view]);
 
@@ -2354,7 +2395,7 @@
 
     function scrollToSection(index, smooth) {
       const el = scrollRef.current;
-      const node = sectionRefs.current[index];
+      const node = sectionNode(sections[index]);
       if (!el || !node) return;
       el.scrollTo({ top: Math.max(0, node.offsetTop), behavior: smooth ? 'smooth' : 'auto' });
       setCurrentSection(index);
@@ -2695,30 +2736,44 @@
 
     function extendMonths(dir) {
       const now = Date.now();
-      if (now - extendGuardRef.current < 400) return;
+      if (now - extendGuardRef.current < 400) return false;
       extendGuardRef.current = now;
+      // Prepend/append changes the scroll offset: cancel any running wheel
+      // animation so it cannot drag the position back to the old target.
+      snapAnimRef.current += 1;
+      wheelTargetRef.current = null;
+      programmaticRef.current = false;
       const el = scrollRef.current;
       const sec = sections[currentSection];
-      const node = sectionRefs.current[currentSection];
+      const node = sectionNode(sections[currentSection]);
       if (el && sec && node) {
-        anchorRef.current = { year: sec.year, month: sec.month, delta: el.scrollTop - node.offsetTop };
+        // Remember the anchor section's viewport offset, not offsetTop: offsetTop
+        // depends on offsetParent and breaks when the container is not positioned.
+        anchorRef.current = {
+          year: sec.year,
+          month: sec.month,
+          viewTop: node.getBoundingClientRect().top - el.getBoundingClientRect().top,
+        };
       }
       setMonthRange(function (prev) {
         if (dir === 'up') return { from: new Date(prev.from.getFullYear(), prev.from.getMonth() - 2, 1), to: prev.to };
         return { from: prev.from, to: new Date(prev.to.getFullYear(), prev.to.getMonth() + 2, 1) };
       });
+      return true;
     }
 
-    // After months are prepended, keep the visible rows anchored.
-    useEffect(function () {
+    // After months are prepended, keep the anchor section at the same viewport offset.
+    // useLayoutEffect runs before paint, so the user never sees the shifted frame.
+    useLayoutEffect(function () {
       const anchor = anchorRef.current;
       if (!anchor) return;
       anchorRef.current = null;
       const idx = sections.findIndex(function (s) { return s.year === anchor.year && s.month === anchor.month; });
-      const node = sectionRefs.current[idx];
+      const node = sectionNode(sections[idx]);
       const el = scrollRef.current;
       if (idx >= 0 && node && el) {
-        el.scrollTop = node.offsetTop + anchor.delta;
+        const currentTop = node.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        el.scrollTop = el.scrollTop + currentTop - anchor.viewTop;
         setCurrentSection(idx);
       }
     }, [sections]);
@@ -2847,8 +2902,19 @@
       const weekend = day.getDay() === 0 || day.getDay() === 6;
       const hideDate = outside && uiSettings.hideOtherMonths;
       // While scrolling (and while the month label fades out), the floating month
-      // sits over the section's first cell — hide its day number and lunar date.
-      const hideUnderMonth = monthPhase !== 0 && isSectionHead === true;
+      // sits over the section's first row — hide the day/lunar cells it covers.
+      // The label is wider than one cell on narrow windows, so measure how many
+      // columns it spans instead of always hiding just the first one.
+      let monthCover = 1;
+      const scrollEl = scrollRef.current;
+      if (scrollEl && scrollEl.clientWidth > 0) {
+        const cellWidth = scrollEl.clientWidth / 7;
+        const label = cellSection.year + '年' + (cellSection.month + 1) + '月';
+        let labelWidth = 16; // padding
+        for (const ch of label) labelWidth += /[0-9]/.test(ch) ? 13 : 24;
+        monthCover = Math.max(1, Math.min(7, Math.ceil(labelWidth / cellWidth)));
+      }
+      const hideUnderMonth = monthPhase !== 0 && isSectionHead === true && column < monthCover;
       const holiday = allHolidays[key] || null;
       const badge = uiSettings.showHolidayBadge && holiday && holiday.state >= 0 ? holiday.state : null;
       // Dida rule: 调休补班日只出红「班」标；同名的连续假期只有第一天出蓝条。
@@ -2985,15 +3051,19 @@
         })),
         sections.map(function (sec, index) {
           return h('div', {
-            key: index,
+            key: sec.year + '-' + sec.month,
             'data-month': index,
-            ref: function (node) { sectionRefs.current[index] = node; },
+            ref: function (node) {
+              const key = sec.year + '-' + sec.month;
+              if (node) sectionRefs.current[key] = node;
+              else delete sectionRefs.current[key];
+            },
             style: S.section,
           },
             h('div', { style: Object.assign({}, S.monthFloat, { opacity: monthPhase === 1 ? 1 : 0 }) }, sec.year + '年' + (sec.month + 1) + '月'),
             sec.weeks.map(function (week, weekIndex) {
               return h('div', { key: weekIndex, style: S.row }, week.map(function (day, column) {
-                return renderCell(day, column, sec, weekIndex === 0 && column === 0);
+                return renderCell(day, column, sec, weekIndex === 0);
               }));
             })
           );
@@ -3147,6 +3217,7 @@
       h = React.createElement;
       useState = React.useState;
       useEffect = React.useEffect;
+      useLayoutEffect = React.useLayoutEffect || React.useEffect;
       useMemo = React.useMemo;
       useRef = React.useRef;
 
