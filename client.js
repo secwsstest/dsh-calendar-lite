@@ -420,9 +420,6 @@
     iconBtn: { width: 28, height: 28, border: '1px solid #E3E6EA', background: '#fff', borderRadius: 6, cursor: 'pointer', color: '#4B5563', fontSize: 16, padding: 0, lineHeight: '24px' },
     todayBtn: { height: 28, padding: '0 12px', border: '1px solid #E3E6EA', background: '#fff', borderRadius: 6, cursor: 'pointer', fontSize: 13, color: '#374151' },
     monthFloat: { position: 'absolute', top: 2, left: 8, fontSize: 24, fontWeight: 700, color: '#2D3036', pointerEvents: 'none', transition: 'opacity .2s ease', zIndex: 2 },
-    monthRow: { display: 'flex', height: ROW_H, borderBottom: '1px solid #EDEFF2', background: '#fff' },
-    monthRowFirst: { width: '14.2857%', flex: '0 0 14.2857%', display: 'flex', alignItems: 'flex-start', padding: '8px 0 0 10px', boxSizing: 'border-box', fontSize: 17, fontWeight: 700, color: INK, borderRight: '1px solid #EDEFF2' },
-    monthRowEmpty: { flex: 1, borderRight: '1px solid #EDEFF2' },
     scroll: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', position: 'relative' },
     weekBar: { position: 'sticky', top: 0, zIndex: 3, height: WEEK_H, display: 'grid', gridTemplateColumns: 'repeat(7,1fr)', background: 'var(--dsw-alias-bg-primary,#fff)', borderBottom: '1px solid #EDEFF2' },
     weekCell: { display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: '#9AA0A8' },
@@ -2817,7 +2814,7 @@
       setDetailId(null);
     }
 
-    function renderCell(day, column, cellSection) {
+    function renderCell(day, column, cellSection, isSectionHead) {
       const key = dateKey(day);
       const list = byDate[key] || [];
       // Dim every day that does not belong to the month currently shown in the header.
@@ -2827,6 +2824,9 @@
       const isFirst = day.getDate() === 1;
       const weekend = day.getDay() === 0 || day.getDay() === 6;
       const hideDate = outside && uiSettings.hideOtherMonths;
+      // While scrolling, the floating month label sits over the section's first
+      // cell — hide that cell's day number and lunar date so they don't collide.
+      const hideUnderMonth = scrolling && isSectionHead === true;
       const holiday = allHolidays[key] || null;
       const badge = uiSettings.showHolidayBadge && holiday && holiday.state >= 0 ? holiday.state : null;
       // Dida rule: 调休补班日只出红「班」标；同名的连续假期只有第一天出蓝条。
@@ -2843,7 +2843,7 @@
         onClick: function (event) { onCellClick(event, day, column); },
       },
         h('div', { style: S.cellHead },
-          hideDate
+          (hideDate || hideUnderMonth)
             ? null
             : h('span', { style: S.dayNumWrap },
                 isToday
@@ -2851,7 +2851,7 @@
                   : h('span', { style: Object.assign({}, S.dayNum, outside ? S.dayNumOutside : null) }, isFirst ? (day.getMonth() + 1) + '月1日' : day.getDate()),
                 badge !== null ? h('span', { style: Object.assign({}, badge === 1 ? S.badgeOff : S.badgeWork, outside ? { opacity: 0.4 } : null) }, badge === 1 ? '休' : '班') : null
               ),
-          (uiSettings.lunar && !hideDate) ? h('span', { style: S.lunar }, lunarText(day)) : null
+          (uiSettings.lunar && !hideDate && !hideUnderMonth) ? h('span', { style: S.lunar }, lunarText(day)) : null
         ),
         h('div', { style: S.cellBody },
           festival ? h('div', {
@@ -2969,15 +2969,9 @@
             style: S.section,
           },
             h('div', { style: Object.assign({}, S.monthFloat, { opacity: scrolling ? 1 : 0 }) }, sec.year + '年' + (sec.month + 1) + '月'),
-            h('div', { style: S.monthRow },
-              h('div', { style: S.monthRowFirst }, sec.year + '年' + (sec.month + 1) + '月'),
-              [1, 2, 3, 4, 5, 6].map(function (i) {
-                return h('div', { key: i, style: S.monthRowEmpty });
-              })
-            ),
             sec.weeks.map(function (week, weekIndex) {
               return h('div', { key: weekIndex, style: S.row }, week.map(function (day, column) {
-                return renderCell(day, column, sec);
+                return renderCell(day, column, sec, weekIndex === 0 && column === 0);
               }));
             })
           );
