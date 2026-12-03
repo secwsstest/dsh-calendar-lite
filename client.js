@@ -419,7 +419,7 @@
     monthTitle: { fontSize: 18, fontWeight: 600, letterSpacing: 0.2, minWidth: 108 },
     iconBtn: { width: 28, height: 28, border: '1px solid #E3E6EA', background: '#fff', borderRadius: 6, cursor: 'pointer', color: '#4B5563', fontSize: 16, padding: 0, lineHeight: '24px' },
     todayBtn: { height: 28, padding: '0 12px', border: '1px solid #E3E6EA', background: '#fff', borderRadius: 6, cursor: 'pointer', fontSize: 13, color: '#374151' },
-    monthFloat: { position: 'absolute', top: 2, left: 8, fontSize: 24, fontWeight: 700, color: '#2D3036', pointerEvents: 'none', transition: 'opacity .2s ease', zIndex: 2 },
+    monthFloat: { position: 'absolute', top: 2, left: 8, fontSize: 24, fontWeight: 700, color: '#2D3036', pointerEvents: 'none', transition: 'opacity .7s ease', zIndex: 2 },
     scroll: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', position: 'relative' },
     weekBar: { position: 'sticky', top: 0, zIndex: 3, height: WEEK_H, display: 'grid', gridTemplateColumns: 'repeat(7,1fr)', background: 'var(--dsw-alias-bg-primary,#fff)', borderBottom: '1px solid #EDEFF2' },
     weekCell: { display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: '#9AA0A8' },
@@ -2029,6 +2029,8 @@
     const [tags, setTags] = useState(SEED_TAGS);
     const [currentSection, setCurrentSection] = useState(MONTH_SPAN);
     const [scrolling, setScrolling] = useState(false);
+    // 0 = hidden, 1 = shown, 2 = fading out (dates stay hidden while fading).
+    const [monthPhase, setMonthPhase] = useState(0);
     const [addDraft, setAddDraft] = useState(null);
     const [detailId, setDetailId] = useState(null);
     const [detailPos, setDetailPos] = useState(null);
@@ -2753,6 +2755,21 @@
     const wheelTargetRef = useRef(null);
     const touchpadSnapRef = useRef(null);
 
+    // Month label lingers and fades slowly (like Dida); the date/lunar under it
+    // stays hidden until the fade finishes.
+    useEffect(function () {
+      if (scrolling) {
+        setMonthPhase(1);
+        return undefined;
+      }
+      const fadeTimer = setTimeout(function () { setMonthPhase(2); }, 650);
+      const hideTimer = setTimeout(function () { setMonthPhase(0); }, 1400);
+      return function () {
+        clearTimeout(fadeTimer);
+        clearTimeout(hideTimer);
+      };
+    }, [scrolling]);
+
     /** Ease the scroll container to `target` over `duration` ms (cancellable). */
     function animateScrollTo(el, target, duration) {
       const start = el.scrollTop;
@@ -2829,9 +2846,9 @@
       const isFirst = day.getDate() === 1;
       const weekend = day.getDay() === 0 || day.getDay() === 6;
       const hideDate = outside && uiSettings.hideOtherMonths;
-      // While scrolling, the floating month label sits over the section's first
-      // cell — hide that cell's day number and lunar date so they don't collide.
-      const hideUnderMonth = scrolling && isSectionHead === true;
+      // While scrolling (and while the month label fades out), the floating month
+      // sits over the section's first cell — hide its day number and lunar date.
+      const hideUnderMonth = monthPhase !== 0 && isSectionHead === true;
       const holiday = allHolidays[key] || null;
       const badge = uiSettings.showHolidayBadge && holiday && holiday.state >= 0 ? holiday.state : null;
       // Dida rule: 调休补班日只出红「班」标；同名的连续假期只有第一天出蓝条。
@@ -2973,7 +2990,7 @@
             ref: function (node) { sectionRefs.current[index] = node; },
             style: S.section,
           },
-            h('div', { style: Object.assign({}, S.monthFloat, { opacity: scrolling ? 1 : 0 }) }, sec.year + '年' + (sec.month + 1) + '月'),
+            h('div', { style: Object.assign({}, S.monthFloat, { opacity: monthPhase === 1 ? 1 : 0 }) }, sec.year + '年' + (sec.month + 1) + '月'),
             sec.weeks.map(function (week, weekIndex) {
               return h('div', { key: weekIndex, style: S.row }, week.map(function (day, column) {
                 return renderCell(day, column, sec, weekIndex === 0 && column === 0);
