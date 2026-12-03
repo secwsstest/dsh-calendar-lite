@@ -12,3 +12,6 @@ data/
 # Build placeholders
 .DS_Store
 Thumbs.db
+
+# local publish credentials
+.npmrc
