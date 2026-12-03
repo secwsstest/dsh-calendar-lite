@@ -22,18 +22,6 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// `@deepseek-ai/dsh-tools` ships with DSH itself, not with this plugin: resolve it
-// from the installation anchor so a linked/profile install still finds it.
-let defineTool;
-try {
-  ({ defineTool } = await import('@deepseek-ai/dsh-tools'));
-} catch {
-  const { createRequire } = await import('node:module');
-  const anchor = process.env.DSH_INSTALL_DIR;
-  const req = anchor ? createRequire(path.join(anchor, 'package.json')) : createRequire(import.meta.url);
-  ({ defineTool } = req('@deepseek-ai/dsh-tools'));
-}
-
 const ROUTE_STATE = '/calendar-lite/state';
 const ROUTE_MUTATE = '/calendar-lite/mutate';
 const ROUTE_OPEN_DIR = '/calendar-lite/open-data-dir';
@@ -841,114 +829,129 @@ function queryTasks(params) {
 
 /* ------------------------------------------------------------------- tools */
 
-const ITEM_PARAM = {
-  type: 'object',
-  properties: {
-    title: { type: 'string', required: true },
-    date: { type: 'string' },
-    done: { type: 'boolean' },
-    doneAt: { type: 'string' },
-    tags: { type: 'array', items: { type: 'string' } },
-    note: { type: 'string' },
-  },
+const ITEM_PROPERTIES = {
+  title: { type: 'string' },
+  date: { type: 'string' },
+  done: { type: 'boolean' },
+  doneAt: { type: 'string' },
+  tags: { type: 'array', items: { type: 'string' } },
+  note: { type: 'string' },
+};
+
+const JSON_OUTPUT = {
+  schema: { type: 'object', additionalProperties: true },
+  render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
 };
 
 const TOOL_DEFS = [
-  defineTool({
+  {
     name: 'calendar_add',
     description:
       '在日历里新增一条任务。date 用 YYYY-MM-DD（省略=今天）；done=true 表示已完成，doneAt 省略时记为当天中午。',
     parameters: {
-      title: { type: 'string', required: true, description: '任务标题（已提炼，不含日期与标签）' },
-      date: { type: 'string', description: '日期 YYYY-MM-DD，默认今天' },
-      done: { type: 'boolean', description: '是否已完成，默认 false' },
-      doneAt: { type: 'string', description: '完成日期 YYYY-MM-DD 或 ISO（仅 done=true 时生效）' },
-      tags: { type: 'array', items: { type: 'string' }, description: '标签名数组' },
-      note: { type: 'string', description: '正文/备注' },
+      type: 'object',
+      additionalProperties: false,
+      required: ['title'],
+      properties: {
+        title: { type: 'string', description: '任务标题（已提炼，不含日期与标签）' },
+        date: { type: 'string', description: '日期 YYYY-MM-DD，默认今天' },
+        done: { type: 'boolean', description: '是否已完成，默认 false' },
+        doneAt: { type: 'string', description: '完成日期 YYYY-MM-DD 或 ISO（仅 done=true 时生效）' },
+        tags: { type: 'array', items: { type: 'string' }, description: '标签名数组' },
+        note: { type: 'string', description: '正文/备注' },
+      },
     },
-    output: {
-      schema: { type: 'json' },
-      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
-    },
+    output: JSON_OUTPUT,
     async execute(args) {
       const result = mutate({ op: 'add', ...args });
       return { ok: true, item: result.item };
     },
-  }),
-  defineTool({
+  },
+  {
     name: 'calendar_add_many',
-    description: '批量新增任务（一次事务写入），适合一次记录多条工作。返回写入后的条目列表。',
+    description: '批量新增任务（一次事务写入），适合一次记录多条工作。返回写入条数。',
     parameters: {
-      items: { type: 'array', required: true, items: ITEM_PARAM, description: '任务数组，字段同 calendar_add' },
+      type: 'object',
+      additionalProperties: false,
+      required: ['items'],
+      properties: {
+        items: {
+          type: 'array',
+          items: { type: 'object', additionalProperties: false, required: ['title'], properties: ITEM_PROPERTIES },
+          description: '任务数组，字段同 calendar_add',
+        },
+      },
     },
-    output: {
-      schema: { type: 'json' },
-      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
-    },
+    output: JSON_OUTPUT,
     async execute(args) {
       const list = Array.isArray(args.items) ? args.items : [];
       const result = mutate({ op: 'importItems', mode: 'append', items: list });
       return { ok: true, imported: result.item.imported };
     },
-  }),
-  defineTool({
+  },
+  {
     name: 'calendar_query',
     description: '按日期范围、标签、完成状态或关键词查询任务；countOnly 只返回数量，groupByTag 返回各标签计数。',
     parameters: {
-      from: { type: 'string', description: '起始日期 YYYY-MM-DD（含）' },
-      to: { type: 'string', description: '结束日期 YYYY-MM-DD（含）' },
-      tags: { type: 'array', items: { type: 'string' }, description: '标签数组（任选其一匹配）' },
-      done: { type: 'boolean', description: 'true=只看已完成，false=只看未完成，省略=全部' },
-      keyword: { type: 'string', description: '标题/正文关键词' },
-      countOnly: { type: 'boolean', description: '只返回计数，不返回列表' },
-      groupByTag: { type: 'boolean', description: '按标签分组计数' },
-      limit: { type: 'number', description: '返回列表条数上限，默认 50' },
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        from: { type: 'string', description: '起始日期 YYYY-MM-DD（含）' },
+        to: { type: 'string', description: '结束日期 YYYY-MM-DD（含）' },
+        tags: { type: 'array', items: { type: 'string' }, description: '标签数组（任选其一匹配）' },
+        done: { type: 'boolean', description: 'true=只看已完成，false=只看未完成，省略=全部' },
+        keyword: { type: 'string', description: '标题/正文关键词' },
+        countOnly: { type: 'boolean', description: '只返回计数，不返回列表' },
+        groupByTag: { type: 'boolean', description: '按标签分组计数' },
+        limit: { type: 'number', description: '返回列表条数上限，默认 50' },
+      },
     },
-    output: {
-      schema: { type: 'json' },
-      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
-    },
+    output: JSON_OUTPUT,
     async execute(args) {
       return { ok: true, ...queryTasks(args) };
     },
-  }),
-  defineTool({
+  },
+  {
     name: 'calendar_update',
     description: '修改一条任务（按 id）：标题、日期、标签、备注、完成状态；deleted 传 false 可从回收站恢复。',
     parameters: {
-      id: { type: 'string', required: true, description: '任务 id' },
-      title: { type: 'string' },
-      date: { type: 'string', description: 'YYYY-MM-DD' },
-      done: { type: 'boolean' },
-      doneAt: { type: 'string' },
-      tags: { type: 'array', items: { type: 'string' } },
-      note: { type: 'string' },
-      deleted: { type: 'boolean', description: 'true=移入回收站，false=从回收站恢复' },
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: {
+        id: { type: 'string', description: '任务 id' },
+        title: { type: 'string' },
+        date: { type: 'string', description: 'YYYY-MM-DD' },
+        done: { type: 'boolean' },
+        doneAt: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
+        note: { type: 'string' },
+        deleted: { type: 'boolean', description: 'true=移入回收站，false=从回收站恢复' },
+      },
     },
-    output: {
-      schema: { type: 'json' },
-      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
-    },
+    output: JSON_OUTPUT,
     async execute(args) {
       const result = mutate({ op: 'update', ...args });
       return { ok: true, item: result.item };
     },
-  }),
-  defineTool({
+  },
+  {
     name: 'calendar_remove',
     description: '删除一条任务（软删除进回收站，可用 calendar_update 的 deleted=false 恢复）。',
     parameters: {
-      id: { type: 'string', required: true, description: '任务 id' },
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: {
+        id: { type: 'string', description: '任务 id' },
+      },
     },
-    output: {
-      schema: { type: 'json' },
-      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
-    },
+    output: JSON_OUTPUT,
     async execute(args) {
       const result = mutate({ op: 'remove', id: args.id });
       return { ok: true, item: result.item };
     },
-  }),
+  },
 ];
 
 /* ------------------------------------------------------------------- host */
