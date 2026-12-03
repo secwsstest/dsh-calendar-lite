@@ -2038,6 +2038,13 @@
     dayPanelRef.current = dayPanel;
     const [tagTarget, setTagTarget] = useState(null);
     const [error, setError] = useState('');
+    const errorTimerRef = useRef(null);
+
+    function showMessage(message) {
+      setError(message);
+      if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = setTimeout(function () { setError(''); }, 4000);
+    }
     const scrollRef = useRef(null);
     const calendarScrollRef = useRef(readUi().scroll || 0);
     const lastClosedRef = useRef(0);
@@ -2087,7 +2094,7 @@
         if (Array.isArray(data.holidays)) setHolidays(data.holidays);
         if (typeof data.dataPath === 'string') setDataPath(data.dataPath);
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2364,7 +2371,7 @@
           });
         });
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2385,7 +2392,7 @@
         document.body.removeChild(link);
         setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2407,7 +2414,7 @@
           'application/json'
         );
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2438,7 +2445,7 @@
           'text/csv'
         );
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2446,7 +2453,7 @@
       try {
         await apiPost('/open-data-dir', {});
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2456,10 +2463,10 @@
         const parts = Object.keys(data.updated || {}).map(function (year) {
           return year + ' 年 ' + data.updated[year] + ' 天';
         });
-        setError('节假日已更新：' + (parts.join('，') || '无变化'));
+        showMessage('节假日已更新：' + (parts.join('，') || '无变化'));
         await reload();
       } catch (e) {
-        setError('节假日更新失败：' + String((e && e.message) || e));
+        showMessage('节假日更新失败：' + String((e && e.message) || e));
       }
     }
 
@@ -2468,7 +2475,7 @@
         const data = await apiPost('/mutate', { op: 'setSettings', settings: { trashRetentionDays: days } });
         if (data.settings) setDataSettings(data.settings);
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2490,7 +2497,7 @@
         lastClosedRef.current = Date.now();
         setAddDraft(null);
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2499,7 +2506,7 @@
         const data = await apiPost('/mutate', { op: 'toggle', id: item.id, done: !item.done });
         if (data.item) patchItem(data.item);
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2509,7 +2516,7 @@
         if (data.item) patchItem(data.item);
         if (Array.isArray(data.tags)) setTags(data.tags);
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2519,7 +2526,7 @@
         if (data.item) patchItem(data.item);
         setDetailId(null);
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2528,7 +2535,7 @@
         const data = await apiPost('/mutate', { op: 'restore', id: item.id });
         if (data.item) patchItem(data.item);
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2538,7 +2545,7 @@
         setItems(function (prev) { return prev.filter(function (it) { return it.id !== item.id; }); });
         setDetailId(null);
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2548,7 +2555,7 @@
         setItems(function (prev) { return prev.filter(function (it) { return !it.deleted; }); });
         setDetailId(null);
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2558,7 +2565,7 @@
         if (Array.isArray(data.tags)) setTags(data.tags);
         if (op === 'renameTag' || op === 'deleteTag') await reload();
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -2585,7 +2592,7 @@
         if (data.item) patchItem(data.item);
         if (Array.isArray(data.tags)) setTags(data.tags);
       } catch (e) {
-        setError(String((e && e.message) || e));
+        showMessage(String((e && e.message) || e));
       }
     }
 
@@ -3097,7 +3104,7 @@
           onCommit: function (value) { updateItem({ id: tagTarget.item.id, tags: value }); },
           onClose: function () { setTagTarget(null); setContextMenu(null); },
         }) : null,
-        error ? h('div', { style: S.error, onClick: function () { setError(''); } }, error) : null
+        error ? h('div', { style: S.error, onClick: function () { showMessage(''); } }, error) : null
       )
     );
   }
