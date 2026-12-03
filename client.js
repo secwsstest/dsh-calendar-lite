@@ -420,6 +420,9 @@
     iconBtn: { width: 28, height: 28, border: '1px solid #E3E6EA', background: '#fff', borderRadius: 6, cursor: 'pointer', color: '#4B5563', fontSize: 16, padding: 0, lineHeight: '24px' },
     todayBtn: { height: 28, padding: '0 12px', border: '1px solid #E3E6EA', background: '#fff', borderRadius: 6, cursor: 'pointer', fontSize: 13, color: '#374151' },
     monthFloat: { position: 'absolute', top: 2, left: 8, fontSize: 24, fontWeight: 700, color: '#2D3036', pointerEvents: 'none', transition: 'opacity .2s ease', zIndex: 2 },
+    monthRow: { display: 'flex', height: ROW_H, borderBottom: '1px solid #EDEFF2', background: '#fff' },
+    monthRowFirst: { width: '14.2857%', flex: '0 0 14.2857%', display: 'flex', alignItems: 'flex-start', padding: '8px 0 0 10px', boxSizing: 'border-box', fontSize: 17, fontWeight: 700, color: INK, borderRight: '1px solid #EDEFF2' },
+    monthRowEmpty: { flex: 1, borderRight: '1px solid #EDEFF2' },
     scroll: { flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', position: 'relative' },
     weekBar: { position: 'sticky', top: 0, zIndex: 3, height: WEEK_H, display: 'grid', gridTemplateColumns: 'repeat(7,1fr)', background: 'var(--dsw-alias-bg-primary,#fff)', borderBottom: '1px solid #EDEFF2' },
     weekCell: { display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: '#9AA0A8' },
@@ -2966,6 +2969,12 @@
             style: S.section,
           },
             h('div', { style: Object.assign({}, S.monthFloat, { opacity: scrolling ? 1 : 0 }) }, sec.year + '年' + (sec.month + 1) + '月'),
+            h('div', { style: S.monthRow },
+              h('div', { style: S.monthRowFirst }, sec.year + '年' + (sec.month + 1) + '月'),
+              [1, 2, 3, 4, 5, 6].map(function (i) {
+                return h('div', { key: i, style: S.monthRowEmpty });
+              })
+            ),
             sec.weeks.map(function (week, weekIndex) {
               return h('div', { key: weekIndex, style: S.row }, week.map(function (day, column) {
                 return renderCell(day, column, sec);
