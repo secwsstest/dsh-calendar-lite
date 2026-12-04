@@ -3376,6 +3376,59 @@
               return h(App, null);
             });
           });
+
+          // `@` trigger: pick one of the calendar's tags and insert `#tag` into
+          // the composer, so /cltask never needs the tag typed by hand.
+          const registerTagTrigger = function (scope) {
+            try {
+              const triggers = scope.get('inputTriggers');
+              if (!triggers || typeof triggers.registerSource !== 'function') {
+                console.warn('[calendar-lite] inputTriggers unavailable, tag trigger skipped');
+                return;
+              }
+              scope.effect(function () {
+                return triggers.registerSource({
+                  trigger: '@',
+                  name: 'calendar-tags',
+                  order: -20,
+                  showGroupTitle: true,
+                  async candidates(session, req) {
+                    const query = String((req && req.query) || '').trim().toLowerCase();
+                    try {
+                      const response = await fetch('/calendar-lite/tags', {
+                        headers: { accept: 'application/json' },
+                        credentials: 'same-origin',
+                      });
+                      if (!response.ok) return [];
+                      const data = await response.json();
+                      const list = Array.isArray(data.tags) ? data.tags : [];
+                      return list
+                        .filter(function (name) {
+                          return !query || String(name).toLowerCase().indexOf(query) >= 0;
+                        })
+                        .slice(0, 20)
+                        .map(function (name) {
+                          return { name: String(name), label: '#' + name, description: '日历标签' };
+                        });
+                    } catch (error) {
+                      return [];
+                    }
+                  },
+                  onPick(pick) {
+                    return { text: '#' + pick.candidate.name };
+                  },
+                });
+              }, 'calendar-lite tag trigger');
+              console.log('[calendar-lite] tag trigger registered');
+            } catch (error) {
+              console.warn('[calendar-lite] tag trigger registration failed:', error && error.message);
+            }
+          };
+          if (typeof ctx.inject === 'function') {
+            ctx.inject(['inputTriggers'], registerTagTrigger);
+          } else {
+            registerTagTrigger(ctx);
+          }
         },
       };
     },

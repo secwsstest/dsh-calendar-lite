@@ -23,6 +23,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROUTE_STATE = '/calendar-lite/state';
+const ROUTE_TAGS = '/calendar-lite/tags';
 const ROUTE_MUTATE = '/calendar-lite/mutate';
 const ROUTE_OPEN_DIR = '/calendar-lite/open-data-dir';
 const ROUTE_REFRESH_HOLIDAYS = '/calendar-lite/refresh-holidays';
@@ -1047,6 +1048,30 @@ export function apply(ctx) {
         },
       }),
     'calendar-lite state route',
+  );
+
+  ctx.effect(
+    () =>
+      webServer.register({
+        kind: 'exact',
+        path: ROUTE_TAGS,
+        handler: async (req, res) => {
+          try {
+            if (req.method !== 'GET') {
+              sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
+              return;
+            }
+            if (!sameOrigin(req)) {
+              sendJson(res, 403, { ok: false, error: 'forbidden' });
+              return;
+            }
+            sendJson(res, 200, { ok: true, tags: listTags() });
+          } catch (error) {
+            sendJson(res, 400, { ok: false, error: String((error && error.message) || error) });
+          }
+        },
+      }),
+    'calendar-lite tags route',
   );
 
   ctx.effect(
