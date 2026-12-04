@@ -1306,7 +1306,7 @@
         isTrash
           ? trashPane()
           : active.kind === 'summary'
-          ? h(SummaryView, { items: items, tags: tags, today: today, defaultRange: uiSettings.summaryRange })
+          ? h(SummaryView, { items: items, tags: tags, today: today, defaultRange: props.summaryRange })
           : h('div', { style: S.tvList },
             list.map(function (group) {
               const isCollapsed = collapsed[group.key] === true;
@@ -3220,6 +3220,7 @@
                 trash: trashItems,
                 tags: tags,
                 today: today,
+                summaryRange: uiSettings.summaryRange,
                 detail: detail,
                 onToggle: toggleItem,
                 onAdd: addTaskFromList,
