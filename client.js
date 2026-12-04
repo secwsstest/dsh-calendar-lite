@@ -418,6 +418,14 @@
     header: { height: 52, flex: '0 0 52px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 12px 0 16px', gap: 8 },
     headerLeft: { display: 'flex', alignItems: 'center', gap: 6 },
     monthTitle: { fontSize: 18, fontWeight: 600, letterSpacing: 0.2, minWidth: 108 },
+    monthCaret: { fontSize: 10, color: '#8A9099', opacity: 0, transition: 'opacity .15s ease' },
+    monthCaretOn: { opacity: 1 },
+    yearPicker: { position: 'fixed', zIndex: 80, background: '#fff', borderRadius: 10, border: '1px solid #EDEFF2', boxShadow: '0 10px 30px rgba(0,0,0,0.14)', padding: '10px 12px 12px', width: 292 },
+    yearPickerHead: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+    yearPickerTitle: { fontSize: 15, fontWeight: 700, color: INK },
+    yearPickerGrid: { display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4 },
+    yearPickerCell: { height: 40, borderRadius: 20, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, color: '#2D3036', cursor: 'pointer', userSelect: 'none' },
+    yearPickerCellOn: { width: 40, height: 40, borderRadius: '50%', background: '#4A4F57', color: '#fff', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center' },
     iconBtn: { width: 28, height: 28, border: '1px solid #E3E6EA', background: '#fff', borderRadius: 6, cursor: 'pointer', color: '#4B5563', fontSize: 16, padding: 0, lineHeight: '24px' },
     todayBtn: { height: 28, padding: '0 12px', border: '1px solid #E3E6EA', background: '#fff', borderRadius: 6, cursor: 'pointer', fontSize: 13, color: '#374151' },
     monthFloat: { position: 'absolute', top: 2, left: 8, fontSize: 24, fontWeight: 700, color: '#2D3036', pointerEvents: 'none', transition: 'opacity .7s ease', zIndex: 2 },
@@ -2033,6 +2041,9 @@
     // 0 = hidden, 1 = shown, 2 = fading out (dates stay hidden while fading).
     const [monthPhase, setMonthPhase] = useState(0);
     const [addDraft, setAddDraft] = useState(null);
+    const [yearPicker, setYearPicker] = useState(null);
+    const [monthHover, setMonthHover] = useState(false);
+    const pendingJumpRef = useRef(null);
     const [detailId, setDetailId] = useState(null);
     const [detailPos, setDetailPos] = useState(null);
     const [contextMenu, setContextMenu] = useState(null);
@@ -2406,9 +2417,53 @@
       setCurrentSection(index);
     }
 
+    function jumpToMonth(year, month) {
+      const idx = sections.findIndex(function (s) { return s.year === year && s.month === month; });
+      if (idx >= 0) {
+        // Like Dida's GotoCalDate: jump straight there, no long smooth scroll.
+        scrollToSection(idx, false);
+        return;
+      }
+      // Target month sits outside the loaded range: widen the range, then scroll
+      // once the new sections exist.
+      pendingJumpRef.current = { year: year, month: month };
+      const target = new Date(year, month, 1);
+      setMonthRange(function (prev) {
+        return {
+          from: target < prev.from ? target : prev.from,
+          to: target > prev.to ? target : prev.to,
+        };
+      });
+    }
+
     function goToday() {
       scrollToSection(todayIndex, true);
     }
+
+    // Close the year/month picker on any outside pointerdown.
+    useEffect(function () {
+      if (!yearPicker) return undefined;
+      function onDown(event) {
+        const target = event.target;
+        if (target && target.closest && (target.closest('[data-yearpicker]') || target.closest('[data-monthtoggle]'))) return;
+        setYearPicker(null);
+      }
+      document.addEventListener('pointerdown', onDown, true);
+      return function () {
+        document.removeEventListener('pointerdown', onDown, true);
+      };
+    }, [yearPicker]);
+
+    // A jump requested for a month outside the loaded range runs after the new
+    // sections have been rendered.
+    useEffect(function () {
+      const pending = pendingJumpRef.current;
+      if (!pending) return;
+      const idx = sections.findIndex(function (s) { return s.year === pending.year && s.month === pending.month; });
+      if (idx < 0) return;
+      pendingJumpRef.current = null;
+      scrollToSection(idx, false);
+    }, [sections]);
 
     async function reorderDay(date, ids) {
       try {
@@ -3042,14 +3097,87 @@
     const calendarView = h('div', { style: S.calendar },
       h('div', { style: S.header },
         h('div', { style: S.headerLeft },
-          h('button', { style: S.iconBtn, onClick: function () { scrollToSection(currentSection - 1, true); } }, '‹'),
-          h('div', { style: S.monthTitle }, activeSection.year + '年' + (activeSection.month + 1) + '月'),
-          h('button', { style: S.iconBtn, onClick: function () { scrollToSection(currentSection + 1, true); } }, '›')
+          h('button', {
+            'data-monthtoggle': true,
+            style: Object.assign({}, S.monthTitle, {
+              background: monthHover ? '#F1F3F6' : 'transparent',
+              border: 'none',
+              padding: '4px 8px',
+              cursor: 'pointer',
+              borderRadius: 6,
+              textAlign: 'left',
+              fontFamily: 'inherit',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 2,
+              transition: 'background .15s ease',
+            }),
+            onMouseEnter: function () { setMonthHover(true); },
+            onMouseLeave: function () { setMonthHover(false); },
+            onClick: function (event) {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setYearPicker({ year: activeSection.year, x: rect.left, y: rect.bottom + 6 });
+            },
+          },
+            activeSection.year + '年' + (activeSection.month + 1) + '月',
+            h('span', { style: Object.assign({}, S.monthCaret, monthHover ? S.monthCaretOn : null) }, '▾')
+          )
         ),
         h('div', { style: S.headerLeft },
           h('button', { style: S.todayBtn, onClick: goToday }, '今天')
         )
       ),
+      yearPicker
+        ? h('div', {
+            'data-yearpicker': true,
+            style: Object.assign({}, S.yearPicker, {
+              left: Math.max(8, Math.min(yearPicker.x, window.innerWidth - 300)),
+              top: yearPicker.y,
+            }),
+          },
+            h('div', { style: S.yearPickerHead },
+              h('div', { style: S.yearPickerTitle }, yearPicker.year + '年'),
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 2 } },
+                h('button', { style: S.iconBtn, onClick: function () { setYearPicker(function (p) { return p ? { year: p.year - 1, x: p.x, y: p.y } : p; }); } }, '‹'),
+                h('button', {
+                  style: S.iconBtn,
+                  title: '回到当前月',
+                  onClick: function () {
+                    setYearPicker(null);
+                    scrollToSection(todayIndex, true);
+                  },
+                }, '○'),
+                h('button', { style: S.iconBtn, onClick: function () { setYearPicker(function (p) { return p ? { year: p.year + 1, x: p.x, y: p.y } : p; }); } }, '›')
+              )
+            ),
+            h('div', { style: S.yearPickerGrid },
+              [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(function (m) {
+                const on = yearPicker.year === activeSection.year && m === activeSection.month;
+                return h('div', {
+                  key: m,
+                  style: S.yearPickerCell,
+                  onClick: function () {
+                    const year = yearPicker.year;
+                    setYearPicker(null);
+                    jumpToMonth(year, m);
+                  },
+                }, on
+                  ? h('svg', { width: 40, height: 40, viewBox: '0 0 40 40', style: { display: 'block' } },
+                      h('circle', { cx: 20, cy: 20, r: 20, fill: '#4A4F57' }),
+                      h('text', {
+                        x: 20,
+                        y: 25,
+                        textAnchor: 'middle',
+                        fill: '#fff',
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                      }, (m + 1) + '月')
+                    )
+                  : (m + 1) + '月');
+              })
+            )
+          )
+        : null,
       h('div', { ref: scrollRef, style: S.scroll },
         h('div', { style: S.weekBar }, weekBarLabels(uiSettings.weekStart).map(function (name) {
           return h('div', { key: name, style: S.weekCell }, name);
