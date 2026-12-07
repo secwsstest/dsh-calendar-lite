@@ -476,7 +476,7 @@
     addCard: { position: 'fixed', boxSizing: 'border-box', width: 368, zIndex: 60, background: '#fff', borderRadius: 14, boxShadow: '0 12px 40px rgba(15,23,42,.18),0 2px 8px rgba(15,23,42,.08)', padding: '14px 16px 8px', border: '1px solid #EEF0F3' },
     dateRow: { display: 'flex', alignItems: 'center', gap: 8, height: 26 },
     divider: { height: 1, background: LINE, margin: '10px 0 6px' },
-    titleInput: { width: '100%', border: 'none', outline: 'none', fontSize: 17, fontWeight: 500, padding: '6px 0', background: 'transparent', color: INK },
+    titleInput: { width: '100%', border: 'none', outline: 'none', fontSize: 17, fontWeight: 500, padding: '6px 0', background: 'transparent', color: INK, resize: 'none', overflow: 'hidden', fontFamily: 'inherit', lineHeight: 1.45, whiteSpace: 'pre-wrap', wordBreak: 'break-word', boxSizing: 'border-box' },
     noteInput: { width: '100%', border: 'none', outline: 'none', resize: 'none', fontSize: 14, minHeight: 132, padding: '6px 0', background: 'transparent', color: '#6B7280', fontFamily: 'inherit' },
     chipRow: { display: 'flex', flexWrap: 'wrap', gap: 6, padding: '4px 0' },
     chip: { fontSize: 12, color: BLUE, background: 'rgba(45,107,228,.10)', borderRadius: 10, padding: '2px 8px' },
@@ -849,7 +849,17 @@
     const tagCloseTimerRef = useRef(null);
     const [noteFocused, setNoteFocused] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
+    const titleRef = useRef(null);
     const tags = item.tags || [];
+
+    // Long titles must wrap instead of overflowing the panel: the title editor is
+    // a one-row textarea that grows to fit its content.
+    useLayoutEffect(function () {
+      const node = titleRef.current;
+      if (!node) return;
+      node.style.height = 'auto';
+      node.style.height = node.scrollHeight + 'px';
+    }, [title, item.id]);
 
     useEffect(function () {
       setTitle(item.title);
@@ -940,11 +950,15 @@
         h('div', { style: S.close, onClick: props.onClose }, '×')
       ),
       h('div', { style: S.divider }),
-      h('input', {
+      h('textarea', {
+        ref: titleRef,
         value: title,
+        rows: 1,
         onChange: function (e) { setTitle(e.target.value); },
         onBlur: commit,
-        onKeyDown: function (e) { if (e.key === 'Enter') e.currentTarget.blur(); },
+        onKeyDown: function (e) {
+          if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
+        },
         style: S.titleInput,
       }),
       h('textarea', {
