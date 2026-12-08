@@ -14,7 +14,8 @@
     "cordis.patch.yml",
     "icon.svg",
     "skills",
-    "docs"
+    "docs",
+    "CHANGELOG.md"
   ],
   "dsh": {
     "bundle": {
