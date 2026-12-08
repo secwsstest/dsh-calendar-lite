@@ -877,6 +877,7 @@ function formatDayLabel(date) {
 function itemLine(item, opts) {
   if (!item) return '';
   const hideTrash = !!(opts && opts.hideTrash);
+  const showId = !!(opts && opts.showId);
   const parts = [];
   if (item.deleted && !hideTrash) parts.push('[回收站]');
   parts.push(item.done ? '✓' : '○');
@@ -884,6 +885,8 @@ function itemLine(item, opts) {
   if (item.date) parts.push('— ' + formatDayLabel(item.date));
   if (item.done && item.doneAt) parts.push('完成于 ' + String(item.doneAt).slice(0, 10));
   if (Array.isArray(item.tags) && item.tags.length) parts.push(item.tags.map((t) => '#' + t).join(' '));
+  // Agent callers need the id to follow up with calendar_update / calendar_remove.
+  if (showId && item.id) parts.push('id=' + item.id);
   return parts.join(' ');
 }
 
@@ -1009,7 +1012,7 @@ export const TOOL_DEFS = [
         else if (grouped) lines.push('按标签：无');
         // A grouped call asked for the tally, not the rows — don't bury it.
         const listRows = !(grouped && args && args.groupByTag);
-        if (listRows) for (const it of items) lines.push(itemLine(it));
+        if (listRows) for (const it of items) lines.push(itemLine(it, { showId: true }));
         return textResult(lines.join('\n'));
       },
     },
