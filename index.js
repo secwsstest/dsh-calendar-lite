@@ -236,6 +236,11 @@ function ensureDb() {
   db = new DatabaseSync(DB_FILE);
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA foreign_keys = ON');
+  // The library can be opened by more than one process (host + ad-hoc read-only
+  // tools). Without busy_timeout a WAL write collision fails immediately with
+  // SQLITE_BUSY instead of waiting a moment.
+  db.exec('PRAGMA busy_timeout = 5000');
+  db.exec('PRAGMA synchronous = NORMAL');
   db.exec(`
     CREATE TABLE IF NOT EXISTS items (
       id TEXT PRIMARY KEY,
@@ -275,8 +280,17 @@ function ensureDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_items_date ON items(date);
     CREATE INDEX IF NOT EXISTS idx_items_done_at ON items(done_at);
-    CREATE INDEX IF NOT EXISTS idx_items_deleted ON items(deleted);
     CREATE INDEX IF NOT EXISTS idx_item_tags_tag ON item_tags(tag_name);
+    -- Composite indexes lead with deleted (0 on almost every row on its own is
+    -- useless) so the two hottest queries read in index order and skip the
+    -- TEMP B-TREE sort: "undeleted + date range" (plus sort_order, which the
+    -- calendar's own ORDER BY date, sort_order needs) and "undeleted + not done".
+    CREATE INDEX IF NOT EXISTS idx_items_deleted_date_sort ON items(deleted, date, sort_order);
+    CREATE INDEX IF NOT EXISTS idx_items_deleted_done_date ON items(deleted, done, date);
+    -- Superseded by the composite indexes above (deleted is their prefix).
+    DROP INDEX IF EXISTS idx_items_deleted;
+    -- Never shipped; guard against the two-column variant from interim builds.
+    DROP INDEX IF EXISTS idx_items_deleted_date;
   `);
   if (fresh) {
     seedTags();
@@ -778,11 +792,16 @@ function queryTasks(params) {
   const done = typeof input.done === 'boolean' ? input.done : null;
   const keyword = String(input.keyword || '').trim().toLowerCase();
   const limit = Math.max(1, Math.min(500, Number(input.limit) || 50));
+  // Recycle-bin rows used to leak into every agent query: two tasks with the same
+  // title looked like duplicates when one of them had already been deleted.
+  // Deleted rows are excluded unless the caller explicitly asks for them.
+  const includeDeleted = input.includeDeleted === true;
 
   const rows = db
     .prepare(
       `SELECT i.*, it.tag_name FROM items i
          LEFT JOIN item_tags it ON it.item_id = i.id
+        ${includeDeleted ? '' : 'WHERE i.deleted = 0'}
         ORDER BY i.date ASC, i.sort_order ASC, i.id ASC`,
     )
     .all();
@@ -824,6 +843,7 @@ function queryTasks(params) {
           done: item.done,
           doneAt: item.doneAt,
           tags: item.tags,
+          deleted: item.deleted,
         })),
   };
 }
@@ -839,12 +859,44 @@ const ITEM_PROPERTIES = {
   note: { type: 'string' },
 };
 
+const WEEK_CN = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+/** 日期给人看：今年显示「12月8日（周一）」，跨年显示「2027-01-05（周二）」。 */
+function formatDayLabel(date) {
+  if (!date) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(date));
+  if (!m) return String(date);
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (Number.isNaN(d.getTime())) return String(date);
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  const base = sameYear ? `${Number(m[2])}月${Number(m[3])}日` : `${m[1]}-${m[2]}-${m[3]}`;
+  return `${base}（${WEEK_CN[d.getDay()]}）`;
+}
+
+/** 一条任务给人看：○ 标题 — 12月8日（周一）#标签；回收站条目带 [回收站] 前缀 */
+function itemLine(item, opts) {
+  if (!item) return '';
+  const hideTrash = !!(opts && opts.hideTrash);
+  const parts = [];
+  if (item.deleted && !hideTrash) parts.push('[回收站]');
+  parts.push(item.done ? '✓' : '○');
+  parts.push(item.title || '(无标题)');
+  if (item.date) parts.push('— ' + formatDayLabel(item.date));
+  if (item.done && item.doneAt) parts.push('完成于 ' + String(item.doneAt).slice(0, 10));
+  if (Array.isArray(item.tags) && item.tags.length) parts.push(item.tags.map((t) => '#' + t).join(' '));
+  return parts.join(' ');
+}
+
+function textResult(text) {
+  return [{ type: 'text', text }];
+}
+
 const JSON_OUTPUT = {
   schema: { type: 'object', additionalProperties: true },
   render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
 };
 
-const TOOL_DEFS = [
+export const TOOL_DEFS = [
   {
     name: 'calendar_add',
     description:
@@ -862,7 +914,15 @@ const TOOL_DEFS = [
         note: { type: 'string', description: '正文/备注' },
       },
     },
-    output: JSON_OUTPUT,
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, value) => textResult(value && value.item ? `已记录：${itemLine(value.item)}` : '新增失败'),
+    },
+    presentCall: (args) => ({
+      card: 'generic',
+      title: `记录任务：${String((args && args.title) || '').slice(0, 40)}`,
+      kind: 'write',
+    }),
     async execute(args) {
       const result = mutate({ op: 'add', ...args });
       return { ok: true, item: result.item };
@@ -883,16 +943,30 @@ const TOOL_DEFS = [
         },
       },
     },
-    output: JSON_OUTPUT,
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, value) => {
+        const n = (value && value.imported) || 0;
+        const list = (value && Array.isArray(value.items)) ? value.items : [];
+        if (!n) return textResult('没有写入任务');
+        return textResult(`已记录 ${n} 条：\n` + list.map((it, i) => `${i + 1}. ${itemLine(it)}`).join('\n'));
+      },
+    },
+    presentCall: (args) => ({
+      card: 'generic',
+      title: `批量记录 ${Array.isArray(args && args.items) ? args.items.length : 0} 条任务`,
+      kind: 'write',
+    }),
     async execute(args) {
       const list = Array.isArray(args.items) ? args.items : [];
       const result = mutate({ op: 'importItems', mode: 'append', items: list });
-      return { ok: true, imported: result.item.imported };
+      return { ok: true, imported: result.item.imported, items: list };
     },
   },
   {
     name: 'calendar_query',
-    description: '按日期范围、标签、完成状态或关键词查询任务；countOnly 只返回数量，groupByTag 返回各标签计数。',
+    description:
+      '按日期范围、标签、完成状态或关键词查询任务。默认不含回收站条目；countOnly 只返回数量，groupByTag 返回各标签计数，includeDeleted=true 才把已删除的条目一起返回。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -904,10 +978,41 @@ const TOOL_DEFS = [
         keyword: { type: 'string', description: '标题/正文关键词' },
         countOnly: { type: 'boolean', description: '只返回计数，不返回列表' },
         groupByTag: { type: 'boolean', description: '按标签分组计数' },
-        limit: { type: 'number', description: '返回列表条数上限，默认 50' },
+        includeDeleted: {
+          type: 'boolean',
+          description: '默认 false 不含回收站；true 时把已删除条目一起返回（仅在排查“是不是重复了”这类问题时使用，结果里 deleted=true 即为回收站条目）',
+        },
+        limit: { type: 'number', description: '返回列表条数上限，默认 50，最大 500' },
       },
     },
-    output: JSON_OUTPUT,
+    output: {
+      // DSH validates tool schemas against a restricted JSON Schema subset: only
+      // type/oneOf/properties/required/boolean-additionalProperties/items/enum/const
+      // plus annotations. Object-valued additionalProperties and minimum/maximum
+      // are rejected, and a rejection kills the whole plugin at load time — so the
+      // shape is described here instead of enforced.
+      schema: {
+        type: 'object',
+        additionalProperties: true,
+        description:
+          'count=命中总数；byTag=各标签计数（groupByTag=true 时）；items=任务数组，元素含 id/title/date(YYYY-MM-DD)/done/doneAt/tags/deleted(true 表示回收站条目，仅 includeDeleted=true 时出现)',
+      },
+      render: (args, value) => {
+        const v = value || {};
+        const items = Array.isArray(v.items) ? v.items : [];
+        const grouped = !!(v.byTag && Object.keys(v.byTag).length);
+        // Zero-count tags are noise: grouping answers "which tags are in use".
+        const tagKeys = grouped ? Object.keys(v.byTag).filter((k) => v.byTag[k] > 0) : [];
+        const total = v.count || items.length;
+        const lines = [items.length && items.length < total ? `共 ${total} 条（显示前 ${items.length} 条）` : `共 ${total} 条`];
+        if (tagKeys.length) lines.push('按标签：' + tagKeys.map((k) => `${k} ${v.byTag[k]}`).join(' / '));
+        else if (grouped) lines.push('按标签：无');
+        // A grouped call asked for the tally, not the rows — don't bury it.
+        const listRows = !(grouped && args && args.groupByTag);
+        if (listRows) for (const it of items) lines.push(itemLine(it));
+        return textResult(lines.join('\n'));
+      },
+    },
     async execute(args) {
       return { ok: true, ...queryTasks(args) };
     },
@@ -930,7 +1035,29 @@ const TOOL_DEFS = [
         deleted: { type: 'boolean', description: 'true=移入回收站，false=从回收站恢复' },
       },
     },
-    output: JSON_OUTPUT,
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (args, value) => {
+        const item = value && value.item;
+        if (!item) return textResult('修改失败');
+        const changes = [];
+        if (args && args.title !== undefined) changes.push(`标题→${item.title}`);
+        if (args && args.date !== undefined) changes.push(`日期→${formatDayLabel(item.date)}`);
+        if (args && args.done !== undefined) changes.push(item.done ? '标记已完成' : '标记未完成');
+        if (args && args.deleted === true) changes.push('移入回收站');
+        if (args && args.deleted === false) changes.push('从回收站恢复');
+        if (args && args.tags !== undefined) {
+          changes.push('标签→' + ((item.tags || []).map((t) => '#' + t).join(' ') || '无'));
+        }
+        if (args && args.note !== undefined) changes.push('备注已更新');
+        return textResult(`已修改：${itemLine(item)}` + (changes.length ? `\n改动：${changes.join('，')}` : ''));
+      },
+    },
+    presentCall: (args) => ({
+      card: 'generic',
+      title: `修改任务：${String((args && args.title) || (args && args.id) || '').slice(0, 40)}`,
+      kind: 'write',
+    }),
     async execute(args) {
       const result = mutate({ op: 'update', ...args });
       return { ok: true, item: result.item };
@@ -947,7 +1074,16 @@ const TOOL_DEFS = [
         id: { type: 'string', description: '任务 id' },
       },
     },
-    output: JSON_OUTPUT,
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, value) =>
+        textResult(value && value.item ? `已移入回收站：${itemLine(value.item, { hideTrash: true })}` : '删除失败'),
+    },
+    presentCall: (args) => ({
+      card: 'generic',
+      title: `删除任务：${String((args && args.id) || '').slice(0, 40)}`,
+      kind: 'write',
+    }),
     async execute(args) {
       const result = mutate({ op: 'remove', id: args.id });
       return { ok: true, item: result.item };

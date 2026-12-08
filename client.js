@@ -477,7 +477,7 @@
     dateRow: { display: 'flex', alignItems: 'center', gap: 8, height: 26 },
     divider: { height: 1, background: LINE, margin: '10px 0 6px' },
     titleInput: { width: '100%', border: 'none', outline: 'none', fontSize: 17, fontWeight: 500, padding: '6px 0', background: 'transparent', color: INK, resize: 'none', overflow: 'hidden', fontFamily: 'inherit', lineHeight: 1.45, whiteSpace: 'pre-wrap', wordBreak: 'break-word', boxSizing: 'border-box' },
-    noteInput: { width: '100%', border: 'none', outline: 'none', resize: 'none', fontSize: 14, minHeight: 132, padding: '6px 0', background: 'transparent', color: '#6B7280', fontFamily: 'inherit' },
+    noteInput: { width: '100%', border: 'none', outline: 'none', resize: 'none', fontSize: 14, minHeight: 132, padding: '6px 0', background: 'transparent', color: '#374151', fontFamily: 'inherit' },
     chipRow: { display: 'flex', flexWrap: 'wrap', gap: 6, padding: '4px 0' },
     chip: { fontSize: 12, color: BLUE, background: 'rgba(45,107,228,.10)', borderRadius: 10, padding: '2px 8px' },
     chipAdd: { fontSize: 12, color: SUB, border: '1px dashed #D5D9DE', borderRadius: 10, padding: '2px 8px', cursor: 'pointer' },
