@@ -27,6 +27,7 @@ const ROUTE_TAGS = '/calendar-lite/tags';
 const ROUTE_MUTATE = '/calendar-lite/mutate';
 const ROUTE_OPEN_DIR = '/calendar-lite/open-data-dir';
 const ROUTE_REFRESH_HOLIDAYS = '/calendar-lite/refresh-holidays';
+const ROUTE_SUMMARY = '/calendar-lite/summary';
 
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_SOURCE = path.join(PLUGIN_DIR, 'skills', 'cltask', 'SKILL.md');
@@ -122,6 +123,142 @@ function pad2(value) {
 function todayKey() {
   const now = new Date();
   return now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate());
+}
+
+/* --------------------------------------------------- summary date helpers */
+
+const DATE_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Local calendar date for a key or an ISO timestamp (`2026-12-08T12:00:00+08:00`). */
+function dateKeyOf(value) {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return '';
+    return value.getFullYear() + '-' + pad2(value.getMonth() + 1) + '-' + pad2(value.getDate());
+  }
+  if (value == null) return '';
+  const text = String(value);
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+  if (text.length <= 10) return match ? match[0] : '';
+  const parsed = new Date(text);
+  if (Number.isNaN(parsed.getTime())) return match ? match[0] : '';
+  return parsed.getFullYear() + '-' + pad2(parsed.getMonth() + 1) + '-' + pad2(parsed.getDate());
+}
+
+function parseDateKey(key) {
+  const match = DATE_KEY_RE.exec(String(key || ''));
+  if (!match) return null;
+  // Noon avoids DST edge cases flipping the calendar day.
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0, 0);
+}
+
+function shiftDays(date, days) {
+  const next = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 12, 0, 0, 0);
+  next.setDate(next.getDate() + days);
+  return next;
+}
+
+function localToday() {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0, 0);
+}
+
+/** Monday-based unless the user starts weeks on Sunday. */
+function weekStartDow(weekStart) {
+  return weekStart === 'sun' ? 0 : 1;
+}
+
+function fmtMonthDay(key) {
+  const date = parseDateKey(key);
+  if (!date) return key;
+  return date.getMonth() + 1 + '月' + date.getDate() + '日';
+}
+
+const SUMMARY_RANGE_KINDS = [
+  'today', 'yesterday', 'tomorrow',
+  'thisWeek', 'lastWeek', 'nextWeek',
+  'thisMonth', 'lastMonth', 'custom',
+];
+
+/**
+ * The single source of truth for summary windows, shared by the host tool and the
+ * in-app summary view. `weekStart` follows the user's setting so "this week" can
+ * never disagree between the two surfaces.
+ */
+function summaryRangeFor(kind, fromKey, toKey, weekStart) {
+  const base = localToday();
+  const startDow = weekStartDow(weekStart);
+  const offset = (base.getDay() - startDow + 7) % 7;
+  const weekStartDate = shiftDays(base, -offset);
+  let from = base;
+  let to = base;
+  switch (kind) {
+    case 'yesterday':
+      from = shiftDays(base, -1);
+      to = from;
+      break;
+    case 'tomorrow':
+      from = shiftDays(base, 1);
+      to = from;
+      break;
+    case 'thisWeek':
+      from = weekStartDate;
+      to = shiftDays(weekStartDate, 6);
+      break;
+    case 'lastWeek':
+      from = shiftDays(weekStartDate, -7);
+      to = shiftDays(weekStartDate, -1);
+      break;
+    case 'nextWeek':
+      from = shiftDays(weekStartDate, 7);
+      to = shiftDays(weekStartDate, 13);
+      break;
+    case 'thisMonth':
+      from = new Date(base.getFullYear(), base.getMonth(), 1, 12, 0, 0, 0);
+      to = new Date(base.getFullYear(), base.getMonth() + 1, 0, 12, 0, 0, 0);
+      break;
+    case 'lastMonth':
+      from = new Date(base.getFullYear(), base.getMonth() - 1, 1, 12, 0, 0, 0);
+      to = new Date(base.getFullYear(), base.getMonth(), 0, 12, 0, 0, 0);
+      break;
+    case 'custom': {
+      const parsedFrom = parseDateKey(fromKey) || base;
+      const parsedTo = parseDateKey(toKey) || parsedFrom;
+      from = parsedFrom;
+      to = parsedTo;
+      if (from > to) {
+        const swap = from;
+        from = to;
+        to = swap;
+      }
+      break;
+    }
+    case 'today':
+    default:
+      break;
+  }
+  return { kind, fromKey: dateKeyOf(from), toKey: dateKeyOf(to) };
+}
+
+function summaryRangeLabel(range) {
+  const { kind, fromKey, toKey } = range;
+  const single = fromKey === toKey;
+  const span = single ? fmtMonthDay(fromKey) : fmtMonthDay(fromKey) + ' - ' + fmtMonthDay(toKey);
+  const names = {
+    today: '今天',
+    yesterday: '昨天',
+    tomorrow: '明天',
+    thisWeek: '本周',
+    lastWeek: '上周',
+    nextWeek: '下周',
+    thisMonth: '本月',
+    lastMonth: '上月',
+    custom: '自定义',
+  };
+  const name = names[kind] || '范围';
+  if (kind === 'today' || kind === 'yesterday' || kind === 'tomorrow' || kind === 'custom') {
+    return name + ' ' + span;
+  }
+  return name + ' ' + span;
 }
 
 function newId() {
@@ -848,7 +985,107 @@ function queryTasks(params) {
   };
 }
 
-/* ------------------------------------------------------------------- tools */
+/* ----------------------------------------------------------------- summary */
+
+/** Every live item with its tags; the summary window filters in memory. */
+function listAllItems() {
+  ensureDb();
+  const rows = db
+    .prepare(
+      `SELECT i.*, it.tag_name FROM items i
+         LEFT JOIN item_tags it ON it.item_id = i.id
+        WHERE i.deleted = 0
+        ORDER BY i.date ASC, i.sort_order ASC, i.id ASC`,
+    )
+    .all();
+  const map = new Map();
+  for (const row of rows) {
+    let item = map.get(row.id);
+    if (!item) {
+      item = rowToItem(row);
+      map.set(row.id, item);
+    }
+    if (row.tag_name) item.tags.push(row.tag_name);
+  }
+  return Array.from(map.values());
+}
+
+function summaryItemView(item) {
+  return {
+    id: item.id,
+    title: item.title,
+    date: item.date,
+    done: item.done === true,
+    doneAt: item.doneAt || null,
+    // Ready-to-show local date: slicing the ISO string would drift across midnight
+    // whenever the stored timestamp carries a different offset than the viewer.
+    doneDate: item.done && item.doneAt ? dateKeyOf(item.doneAt) : null,
+    tags: item.tags || [],
+  };
+}
+
+/**
+ * Summary statistics with one fixed set of rules:
+ * - completed rows are matched by the LOCAL DATE OF `doneAt` (a task dated last
+ *   week but ticked today belongs to this week);
+ * - unfinished rows are matched by `date`;
+ * - rows inside the recycle bin never count.
+ */
+function summaryTasks(params) {
+  ensureDb();
+  const input = params || {};
+  const settings = readSettings();
+  const weekStart = input.weekStart === 'sun' ? 'sun' : input.weekStart === 'mon' ? 'mon' : settings.weekStart === 'sun' ? 'sun' : 'mon';
+  const kind = SUMMARY_RANGE_KINDS.includes(input.range) ? input.range : 'thisWeek';
+  const range = summaryRangeFor(kind, input.from, input.to, weekStart);
+
+  const tagMode = ['all', 'has', 'none', 'some'].includes(input.tagMode) ? input.tagMode : 'all';
+  const wanted = Array.isArray(input.tags) ? input.tags.map(String) : [];
+  const status = ['all', 'done', 'undone'].includes(input.status)
+    ? input.status
+    : input.statusDone === false && input.statusUndone !== false
+      ? 'undone'
+      : input.statusUndone === false && input.statusDone !== false
+        ? 'done'
+        : 'all';
+  const limit = Math.max(1, Math.min(1000, Number(input.limit) || 500));
+
+  const passTag = (item) => {
+    const tags = item.tags || [];
+    if (tagMode === 'has') return tags.length > 0;
+    if (tagMode === 'none') return tags.length === 0;
+    if (tagMode === 'some') return wanted.length === 0 ? true : tags.some((tag) => wanted.includes(tag));
+    return true;
+  };
+
+  const all = listAllItems();
+  const inWindow = (key) => key >= range.fromKey && key <= range.toKey;
+
+  const doneAll = status === 'undone'
+    ? []
+    : all
+        .filter((item) => item.done && inWindow(dateKeyOf(item.doneAt)) && passTag(item))
+        .sort((a, b) => String(b.doneAt || '').localeCompare(String(a.doneAt || '')));
+
+  const undoneAll = status === 'done'
+    ? []
+    : all
+        .filter((item) => !item.done && inWindow(item.date) && passTag(item))
+        .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+
+  return {
+    range: kind,
+    from: range.fromKey,
+    to: range.toKey,
+    rangeLabel: summaryRangeLabel(range),
+    weekStart,
+    doneCount: doneAll.length,
+    undoneCount: undoneAll.length,
+    doneItems: doneAll.slice(0, limit).map(summaryItemView),
+    undoneItems: undoneAll.slice(0, limit).map(summaryItemView),
+    itemsTruncated: doneAll.length > limit || undoneAll.length > limit,
+  };
+}
 
 const ITEM_PROPERTIES = {
   title: { type: 'string' },
@@ -1021,6 +1258,76 @@ export const TOOL_DEFS = [
     },
   },
   {
+    name: 'calendar_summary',
+    description:
+      '按固定口径统计一个时间范围内的任务（做日报/周报/回顾时用它，不要自己用 calendar_query 拼统计）。已完成的命中规则是「完成时间的本地日期落在范围内」——上周日期、本周才勾掉的任务算本周；未完成的命中规则是「任务日期落在范围内」；回收站条目不计。range 支持 today/yesterday/tomorrow/thisWeek/lastWeek/nextWeek/thisMonth/lastMonth/custom，本周类范围跟随设置里的每周起始日。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        range: {
+          type: 'string',
+          enum: ['today', 'yesterday', 'tomorrow', 'thisWeek', 'lastWeek', 'nextWeek', 'thisMonth', 'lastMonth', 'custom'],
+          description: '时间范围，默认 thisWeek',
+        },
+        from: { type: 'string', description: '自定义起始日 YYYY-MM-DD（range=custom 时生效）' },
+        to: { type: 'string', description: '自定义结束日 YYYY-MM-DD（range=custom 时生效）' },
+        tagMode: {
+          type: 'string',
+          enum: ['all', 'has', 'none', 'some'],
+          description: '标签筛选：all=全部（默认）、has=有标签、none=无标签、some=指定标签',
+        },
+        tags: { type: 'array', items: { type: 'string' }, description: 'tagMode=some 时指定的标签数组' },
+        status: {
+          type: 'string',
+          enum: ['all', 'done', 'undone'],
+          description: '状态：all=全部（默认）、done=只看已完成、undone=只看未完成',
+        },
+        limit: { type: 'number', description: '每组返回条数上限，默认 500，最大 1000' },
+        format: {
+          type: 'string',
+          enum: ['json', 'text'],
+          description: 'text=直接返回可粘贴的回顾文本；不传则返回带 id 的紧凑清单',
+        },
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: true,
+        description:
+          'range/from/to=实际窗口（YYYY-MM-DD）；rangeLabel=人类可读范围；weekStart=mon|sun；doneCount/undoneCount=数量；doneItems=已完成（按 doneAt 倒序）、undoneItems=未完成（按 date 升序），元素含 id/title/date/done/doneAt/tags；itemsTruncated=是否被 limit 截断',
+      },
+      render: (args, value) => {
+        const v = value || {};
+        const asText = !!(args && args.format === 'text');
+        const label = String(v.rangeLabel || '');
+        const doneItems = Array.isArray(v.doneItems) ? v.doneItems : [];
+        const undoneItems = Array.isArray(v.undoneItems) ? v.undoneItems : [];
+        const tagsOf = (item) => (Array.isArray(item.tags) && item.tags.length ? ' ' + item.tags.map((t) => '#' + t).join(' ') : '');
+        const dayOf = (item) => formatDayLabel(item.done && item.doneAt && asText ? dateKeyOf(item.doneAt) : item.date);
+        const lines = [];
+        if (asText) {
+          lines.push(label + '：');
+          lines.push('已完成 ' + (v.doneCount || 0) + ' 项');
+          for (const item of doneItems) lines.push('· ' + dayOf(item) + ' ' + (item.title || '(无标题)') + tagsOf(item));
+          lines.push('未完成 ' + (v.undoneCount || 0) + ' 项');
+          for (const item of undoneItems) lines.push('· ' + dayOf(item) + ' ' + (item.title || '(无标题)') + tagsOf(item));
+          if (!doneItems.length && !undoneItems.length) lines.push('（这个范围内没有任务）');
+        } else {
+          lines.push(label + '：已完成 ' + (v.doneCount || 0) + ' 项，未完成 ' + (v.undoneCount || 0) + ' 项');
+          for (const item of doneItems) lines.push('✓ ' + dayOf(item) + ' ' + (item.title || '(无标题)') + tagsOf(item) + ' id=' + item.id);
+          for (const item of undoneItems) lines.push('○ ' + dayOf(item) + ' ' + (item.title || '(无标题)') + tagsOf(item) + ' id=' + item.id);
+        }
+        if (v.itemsTruncated) lines.push('（超出上限，只列了前 ' + doneItems.length + '/' + undoneItems.length + ' 段）');
+        return textResult(lines.join('\n'));
+      },
+    },
+    async execute(args) {
+      return { ok: true, ...summaryTasks(args) };
+    },
+  },
+  {
     name: 'calendar_update',
     description: '修改一条任务（按 id）：标题、日期、标签、备注、完成状态；deleted 传 false 可从回收站恢复。',
     parameters: {
@@ -1095,6 +1402,9 @@ export const TOOL_DEFS = [
 ];
 
 /* ------------------------------------------------------------------- host */
+
+/** Internal surface used by tests/*.mjs; not part of the plugin contract. */
+export const __internals = { summaryTasks, summaryRangeFor, dateKeyOf };
 
 export const inject = ['webServer', 'tools'];
 
@@ -1263,5 +1573,33 @@ export function apply(ctx) {
         },
       }),
     'calendar-lite mutate route',
+  );
+
+  // The in-app summary view reads the very same calculation the agent tool uses,
+  // so a number shown on screen can never disagree with what the agent reports.
+  ctx.effect(
+    () =>
+      webServer.register({
+        kind: 'exact',
+        path: ROUTE_SUMMARY,
+        handler: async (req, res) => {
+          try {
+            if (req.method !== 'POST') {
+              sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
+              return;
+            }
+            if (!sameOrigin(req)) {
+              sendJson(res, 403, { ok: false, error: 'forbidden' });
+              return;
+            }
+            const text = await readBody(req);
+            const payload = text ? JSON.parse(text) : {};
+            sendJson(res, 200, { ok: true, ...summaryTasks(payload) });
+          } catch (error) {
+            sendJson(res, 400, { ok: false, error: String((error && error.message) || error) });
+          }
+        },
+      }),
+    'calendar-lite summary route',
   );
 }

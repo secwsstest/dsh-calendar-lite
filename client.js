@@ -1482,31 +1482,58 @@
     }, [openFilter]);
 
     const range = summaryRange(timeKind, customFrom, customTo, today);
-    const fromKey = dateKey(range.from);
-    const toKey = dateKey(range.to);
-
-    function passTag(item) {
-      const list = item.tags || [];
-      if (tagMode === 'has') return list.length > 0;
-      if (tagMode === 'none') return list.length === 0;
-      if (tagMode === 'some') return list.some(function (tag) { return tagSome.indexOf(tag) >= 0; });
-      return true;
-    }
-
-    const doneList = statusDone ? items.filter(function (it) {
-      if (!it.done || !it.doneAt) return false;
-      const key = dateKey(new Date(it.doneAt));
-      return key >= fromKey && key <= toKey && passTag(it);
-    }).sort(function (a, b) { return String(b.doneAt).localeCompare(String(a.doneAt)); }) : [];
-
-    const undoneList = statusUndone ? items.filter(function (it) {
-      if (it.done) return false;
-      return it.date >= fromKey && it.date <= toKey && passTag(it);
-    }).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; }) : [];
-
-    const rangeLabel = (timeKind === 'today' || timeKind === 'tomorrow' || timeKind === 'yesterday')
+    const localRangeLabel = (timeKind === 'today' || timeKind === 'tomorrow' || timeKind === 'yesterday')
       ? range.label
       : range.label + ' ' + (range.from.getMonth() + 1) + '月' + range.from.getDate() + '日 - ' + (range.to.getMonth() + 1) + '月' + range.to.getDate() + '日';
+
+    // One rule set only: the host owns the counting (doneAt for completed, date for
+    // unfinished) so this view and the calendar_summary tool can never disagree.
+    const [summary, setSummary] = useState(null);
+    const [summaryError, setSummaryError] = useState(null);
+
+    useEffect(function () {
+      let alive = true;
+      const status = statusDone && statusUndone ? 'all' : statusDone ? 'done' : statusUndone ? 'undone' : 'none';
+      if (status === 'none') {
+        setSummary({ doneCount: 0, undoneCount: 0, doneItems: [], undoneItems: [], rangeLabel: localRangeLabel });
+        setSummaryError(null);
+        return function () { alive = false; };
+      }
+      fetch('/calendar-lite/summary', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          range: timeKind,
+          from: customFrom,
+          to: customTo,
+          tagMode: tagMode,
+          tags: tagSome,
+          status: status,
+        }),
+      })
+        .then(function (res) { return res.json(); })
+        .then(function (data) {
+          if (!alive) return;
+          if (!data || data.ok !== true) {
+            setSummaryError('摘要加载失败，请刷新重试');
+            return;
+          }
+          setSummaryError(null);
+          setSummary(data);
+        })
+        .catch(function () {
+          if (alive) setSummaryError('摘要加载失败，请刷新重试');
+        });
+      return function () { alive = false; };
+    }, [timeKind, customFrom, customTo, tagMode, tagSome, statusDone, statusUndone, items]);
+
+    const doneList = summary && Array.isArray(summary.doneItems) ? summary.doneItems : [];
+    const undoneList = summary && Array.isArray(summary.undoneItems) ? summary.undoneItems : [];
+    const doneCount = summary && typeof summary.doneCount === 'number' ? summary.doneCount : doneList.length;
+    const undoneCount = summary && typeof summary.undoneCount === 'number' ? summary.undoneCount : undoneList.length;
+    const rangeLabel = (summary && summary.rangeLabel) || localRangeLabel;
+
     const tagText = tagMode === 'all' ? '所有标签' : tagMode === 'has' ? '有标签' : tagMode === 'none' ? '无标签' : (tagSome.length ? tagSome.join('、') : '选择标签');
     const statusText = statusDone && statusUndone ? '所有状态' : statusDone ? '已完成' : statusUndone ? '未完成' : '未选择状态';
 
@@ -1583,14 +1610,20 @@
       ),
       h('div', { style: S.sumList },
         h('div', { style: S.sumRangeTitle }, rangeLabel),
-        doneList.length ? h('div', null,
-          h('div', { style: S.sumGroupTitle }, '已完成 ', h('span', { style: S.tvNavCount }, doneList.length)),
+        summaryError ? h('div', { style: { color: RED, padding: '8px 0' } }, summaryError) : null,
+        doneCount ? h('div', null,
+          h('div', { style: S.sumGroupTitle }, '已完成 ', h('span', { style: S.tvNavCount }, doneCount)),
           doneList.map(function (it) {
-            return h('div', { key: it.id, style: S.sumItem }, '· ' + it.title);
+            return h('div', { key: it.id, style: S.sumItem },
+              '· ' + it.title,
+              it.done && (it.doneDate || it.doneAt)
+                ? h('span', { style: { color: SUB, fontSize: 12, marginLeft: 8 } }, '完成于 ' + (it.doneDate || String(it.doneAt).slice(0, 10)))
+                : null
+            );
           })
         ) : null,
-        undoneList.length ? h('div', null,
-          h('div', { style: S.sumGroupTitle }, '未完成 ', h('span', { style: S.tvNavCount }, undoneList.length)),
+        undoneCount ? h('div', null,
+          h('div', { style: S.sumGroupTitle }, '未完成 ', h('span', { style: S.tvNavCount }, undoneCount)),
           undoneList.map(function (it) {
             return h('div', { key: it.id, style: S.sumItem },
               '· ' + it.title,
@@ -1598,7 +1631,7 @@
             );
           })
         ) : null,
-        (!doneList.length && !undoneList.length) ? h('div', { style: { color: SUB, padding: '16px 0' } }, '这个范围内没有任务') : null
+        (!doneCount && !undoneCount) ? h('div', { style: { color: SUB, padding: '16px 0' } }, '这个范围内没有任务') : null
       )
     );
   }
@@ -2044,6 +2077,20 @@
     const [searchOpen, setSearchOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [uiSettings, setUiSettings] = useState(readSettings);
+
+    // Older installs kept the week-start preference only in localStorage; mirror it
+    // once per page load so the host's summary window matches the UI from the start.
+    const weekStartMirroredRef = useRef(false);
+    useEffect(function () {
+      if (weekStartMirroredRef.current) return;
+      weekStartMirroredRef.current = true;
+      fetch('/calendar-lite/mutate', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ op: 'setSettings', settings: { weekStart: readSettings().weekStart === 0 ? 'sun' : 'mon' } }),
+      }).catch(function () { /* host may still be starting up */ });
+    }, []);
     const [dataSettings, setDataSettings] = useState({ trashRetentionDays: 0 });
     const [holidays, setHolidays] = useState([]);
     const [dataPath, setDataPath] = useState('');
@@ -2500,6 +2547,16 @@
     function updateSettings(patch) {
       const next = writeSettings(patch);
       setUiSettings(next);
+      // The host also needs the week-start preference: calendar_summary computes
+      // "this week" from settings.weekStart, so mirror it into SQLite on change.
+      if (patch && Object.prototype.hasOwnProperty.call(patch, 'weekStart')) {
+        fetch('/calendar-lite/mutate', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ op: 'setSettings', settings: { weekStart: next.weekStart === 0 ? 'sun' : 'mon' } }),
+        }).catch(function () { /* host may still be starting up */ });
+      }
     }
 
     function downloadText(name, text, mime) {
