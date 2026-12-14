@@ -1415,6 +1415,21 @@ export function apply(ctx) {
     return;
   }
 
+  // DSH 0.3 reworked the tool registry (composable Native/PTC registry) and moved
+  // several client-facing APIs. Probe instead of assuming: a shape change then shows
+  // up as one diagnostic line instead of a silent no-op.
+  try {
+    const toolsSvc = ctx.get('tools');
+    console.info(
+      '[calendar-lite] compat probe: webServer='
+        + (typeof webServer.register === 'function' ? 'ok' : 'missing')
+        + ' tools=' + (toolsSvc && typeof toolsSvc.register === 'function' ? 'ok' : 'missing')
+        + ' db=' + DB_FILE,
+    );
+  } catch (error) {
+    console.warn('[calendar-lite] compat probe failed:', error && error.message);
+  }
+
   try {
     ensureDb();
     ensureHolidayData().catch(() => {});
