@@ -2,6 +2,14 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)；本文件写法参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.1.8] - 2026-12-16
+
+### 变更
+
+- `icon.svg` 换成新 logo 的矢量版：蓝色圆角框（右上带缺口）+ 3×3 浅蓝格 + 下中橙色格；
+- `package.json` 增加 `repository` 字段，让 npm 包与 GitHub 仓库正确关联；
+- 新增 `screenshots.json` 与 `docs/screenshots/` 四张界面截图、`docs/icon-180.png`（市场卡片图标与截图声明，供 awesome-dsh-plugin 收录使用）。
+
 ## [0.1.7] - 2026-12-16
 
 ### 修复
