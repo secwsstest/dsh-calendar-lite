@@ -850,6 +850,12 @@
     const [noteFocused, setNoteFocused] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
     const titleRef = useRef(null);
+    // Removing an input from the DOM never fires blur. Track pending edits so an
+    // unmount (blank click closes from a capture-phase pointerdown, menu, remove,
+    // item switch) still flushes them instead of dropping the text.
+    const dirtyRef = useRef(false);
+    const latestRef = useRef({ title: item.title, note: item.note || '' });
+    latestRef.current = { title: title, note: note };
     const tags = item.tags || [];
 
     // Long titles must wrap instead of overflowing the panel: the title editor is
@@ -870,9 +876,31 @@
     function commit() {
       const value = title.trim();
       if (!value) return;
-      if (value === item.title && note === (item.note || '')) return;
+      if (value === item.title && note === (item.note || '')) {
+        dirtyRef.current = false;
+        return;
+      }
+      dirtyRef.current = false;
       props.onUpdate({ id: item.id, title: value, note: note });
     }
+
+    // Unmount fallback: blur never fires for a removed element, so flush here.
+    // The panel is keyed by item id (see the DetailPanel call sites), which keeps
+    // this cleanup bound to the item this instance rendered.
+    useEffect(function () {
+      return function () {
+        if (!dirtyRef.current) return;
+        const current = latestRef.current || {};
+        const value = String(current.title == null ? '' : current.title).trim();
+        if (!value) return;
+        const owner = itemRef.current;
+        if (!owner) return;
+        const nextNote = String(current.note == null ? '' : current.note);
+        if (value === owner.title && nextNote === (owner.note || '')) return;
+        dirtyRef.current = false;
+        props.onUpdate({ id: owner.id, title: value, note: nextNote });
+      };
+    }, []);
 
     function placeTagPanel(rect) {
       const below = window.innerHeight - rect.bottom - 12;
@@ -954,7 +982,7 @@
         ref: titleRef,
         value: title,
         rows: 1,
-        onChange: function (e) { setTitle(e.target.value); },
+        onChange: function (e) { dirtyRef.current = true; setTitle(e.target.value); },
         onBlur: commit,
         onKeyDown: function (e) {
           if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
@@ -966,7 +994,7 @@
         placeholder: noteFocused ? '输入内容' : '',
         onFocus: function () { setNoteFocused(true); },
         onBlur: function () { setNoteFocused(false); commit(); },
-        onChange: function (e) { setNote(e.target.value); },
+        onChange: function (e) { dirtyRef.current = true; setNote(e.target.value); },
         style: Object.assign({}, S.noteInput, { minHeight: 88 }),
       }),
       h('div', { style: S.chipRow },
@@ -1237,6 +1265,7 @@
         ),
         props.detail && props.detail.deleted ? h('div', { style: S.trashDetailPane },
           h(DetailPanel, {
+            key: props.detail.id,
             item: props.detail,
             tags: tags,
             inline: true,
@@ -1924,6 +1953,7 @@
       ),
       props.detail ? h('div', { style: S.searchDetailPane },
         h(DetailPanel, {
+          key: props.detail.id,
           item: props.detail,
           tags: props.tags,
           inline: true,
@@ -2385,8 +2415,7 @@
         if (target.closest('[data-task]')) return;
         if (target.closest('[data-ctxmenu]')) return;
         lastClosedRef.current = Date.now();
-        setDetailId(null);
-        setDetailPos(null);
+        closeDetail();
         setTagTarget(null);
       }
       window.addEventListener('pointerdown', onDown, true);
@@ -2703,7 +2732,7 @@
       try {
         const data = await apiPost('/mutate', { op: 'remove', id: item.id });
         if (data.item) patchItem(data.item);
-        setDetailId(null);
+        closeDetail();
       } catch (e) {
         showMessage(String((e && e.message) || e));
       }
@@ -2722,7 +2751,7 @@
       try {
         await apiPost('/mutate', { op: 'purge', id: item.id });
         setItems(function (prev) { return prev.filter(function (it) { return it.id !== item.id; }); });
-        setDetailId(null);
+        closeDetail();
       } catch (e) {
         showMessage(String((e && e.message) || e));
       }
@@ -2732,7 +2761,7 @@
       try {
         await apiPost('/mutate', { op: 'purgeAll' });
         setItems(function (prev) { return prev.filter(function (it) { return !it.deleted; }); });
-        setDetailId(null);
+        closeDetail();
       } catch (e) {
         showMessage(String((e && e.message) || e));
       }
@@ -2755,7 +2784,23 @@
         y: Math.max(8, Math.min(y, window.innerHeight - 160)),
       });
       setAddDraft(null);
+      closeDetail();
+    }
+
+    // Close the detail panel without dropping in-progress edits: blur first so the
+    // panel's commit() runs while the input is still in the DOM, then unmount.
+    function closeDetail() {
+      const active = document.activeElement;
+      if (
+        active
+        && typeof active.blur === 'function'
+        && typeof active.closest === 'function'
+        && active.closest('[data-detail]')
+      ) {
+        active.blur();
+      }
       setDetailId(null);
+      setDetailPos(null);
     }
 
     function openDetailPlain(item) {
@@ -3019,7 +3064,7 @@
       let top = cellRect.top + 6;
       if (top + 320 > window.innerHeight - 16) top = Math.max(16, window.innerHeight - 320 - 16);
       setAddDraft({ date: key, x: left, y: top });
-      setDetailId(null);
+      closeDetail();
     }
 
     function renderCell(day, column, cellSection, isSectionHead) {
@@ -3302,7 +3347,7 @@
                 onTagAction: tagAction,
                 onUpdate: updateItem,
                 onRemove: removeItem,
-                onCloseDetail: function () { setDetailId(null); setDetailPos(null); },
+                onCloseDetail: function () { closeDetail(); },
               })
             : view === 'search'
               ? h(SearchView, {
@@ -3313,7 +3358,7 @@
                   onToggle: toggleItem,
                   onUpdate: updateItem,
                   onRemove: removeItem,
-                  onClose: function () { setDetailId(null); setDetailPos(null); },
+                  onClose: function () { closeDetail(); },
                   onOpen: openDetailPlain,
                 })
               : view === 'settings'
@@ -3356,13 +3401,14 @@
           onClose: function () { lastClosedRef.current = Date.now(); setAddDraft(null); },
         }) : null,
         detail && view !== 'search' ? h(DetailPanel, {
+          key: detail.id,
           item: detail,
           tags: tags,
           pos: detailPos,
           onToggle: toggleItem,
           onUpdate: updateItem,
           onRemove: removeItem,
-          onClose: function () { setDetailId(null); setDetailPos(null); },
+          onClose: function () { closeDetail(); },
         }) : null,
         dayPanel ? h(DayPanel, {
           date: dayPanel.date,
