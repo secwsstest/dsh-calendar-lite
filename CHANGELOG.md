@@ -2,6 +2,14 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)；本文件写法参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.1.9] - 2026-12-17
+
+### 安全
+
+- 6 个 HTTP 路由（state / mutate / summary / tags / open-data-dir / refresh-holidays）全部声明 `auth: 'required'`，接入 DSH 的 webServer 路由准入；
+- `engines.dsh` 下限由 `>=0.2.1-rc.2` 提升为 `>=0.2.3-0`（`auth` 字段自 0.2.3 起支持；0.2.1/0.2.2 仍可继续用 0.1.8）；
+- 去掉了 awesome-dsh-plugin 收录条目上的「未接入 DSH 路由准入」披露提示（随条目更新 PR 一并处理）。
+
 ## [0.1.8] - 2026-12-16
 
 ### 变更

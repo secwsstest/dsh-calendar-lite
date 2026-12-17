@@ -1441,6 +1441,7 @@ export function apply(ctx) {
     () =>
       webServer.register({
         kind: 'exact',
+        auth: 'required',
         path: ROUTE_REFRESH_HOLIDAYS,
         handler: async (req, res) => {
           try {
@@ -1488,6 +1489,7 @@ export function apply(ctx) {
     () =>
       webServer.register({
         kind: 'exact',
+        auth: 'required',
         path: ROUTE_STATE,
         handler: async (req, res) => {
           try {
@@ -1518,6 +1520,7 @@ export function apply(ctx) {
     () =>
       webServer.register({
         kind: 'exact',
+        auth: 'required',
         path: ROUTE_TAGS,
         handler: async (req, res) => {
           try {
@@ -1542,6 +1545,7 @@ export function apply(ctx) {
     () =>
       webServer.register({
         kind: 'exact',
+        auth: 'required',
         path: ROUTE_OPEN_DIR,
         handler: async (req, res) => {
           try {
@@ -1568,6 +1572,7 @@ export function apply(ctx) {
     () =>
       webServer.register({
         kind: 'exact',
+        auth: 'required',
         path: ROUTE_MUTATE,
         handler: async (req, res) => {
           try {
@@ -1596,6 +1601,7 @@ export function apply(ctx) {
     () =>
       webServer.register({
         kind: 'exact',
+        auth: 'required',
         path: ROUTE_SUMMARY,
         handler: async (req, res) => {
           try {

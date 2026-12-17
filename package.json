@@ -1,6 +1,6 @@
 {
   "name": "dsh-calendar-lite",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "type": "module",
   "description": "轻量月历 for DeepSeek Harness：连续多月滚动、点格新建、点选完成、标签，数据只存本机。",
   "exports": {
@@ -36,7 +36,7 @@
   ],
   "license": "MIT",
   "engines": {
-    "dsh": ">=0.2.1-rc.2 <0.4.0-0"
+    "dsh": ">=0.2.3-0 <0.4.0-0"
   },
   "repository": {
     "type": "git",
