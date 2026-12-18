@@ -16,7 +16,7 @@
  */
 
 import fs from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -28,6 +28,8 @@ const ROUTE_MUTATE = '/calendar-lite/mutate';
 const ROUTE_OPEN_DIR = '/calendar-lite/open-data-dir';
 const ROUTE_REFRESH_HOLIDAYS = '/calendar-lite/refresh-holidays';
 const ROUTE_SUMMARY = '/calendar-lite/summary';
+const ROUTE_DIDA_SCAN = '/calendar-lite/dida-scan';
+const ROUTE_DIDA_IMPORT = '/calendar-lite/dida-import';
 
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_SOURCE = path.join(PLUGIN_DIR, 'skills', 'cltask', 'SKILL.md');
@@ -286,13 +288,14 @@ function sameOrigin(req) {
   }
 }
 
-function readBody(req) {
+function readBody(req, limit) {
+  const max = Number(limit) > 0 ? Number(limit) : MAX_BODY;
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > MAX_BODY) {
+      if (size > max) {
         reject(new Error('request body too large'));
         req.destroy();
         return;
@@ -1140,7 +1143,7 @@ export const TOOL_DEFS = [
   {
     name: 'calendar_add',
     description:
-      '在日历里新增一条任务。date 用 YYYY-MM-DD（省略=今天）；done=true 表示已完成，doneAt 省略时记为当天中午。',
+      '在日历里新增一条任务。date 用 YYYY-MM-DD（省略=今天）；done=true 表示已完成，doneAt 省略时记为当天中午。新增前先用 calendar_query 按标题关键词查重（含已完成；范围：最近几个月 + 未来已预记的条目），避免记重复；刻意重复（如同名不同月）时在回显里说明。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1170,7 +1173,7 @@ export const TOOL_DEFS = [
   },
   {
     name: 'calendar_add_many',
-    description: '批量新增任务（一次事务写入），适合一次记录多条工作。返回写入条数。',
+    description: '批量新增任务（一次事务写入），适合一次记录多条工作。返回写入条数。批量写入前同样先用 calendar_query 按标题关键词查重（含已完成）。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1206,7 +1209,7 @@ export const TOOL_DEFS = [
   {
     name: 'calendar_query',
     description:
-      '按日期范围、标签、完成状态或关键词查询任务。默认不含回收站条目；countOnly 只返回数量，groupByTag 返回各标签计数，includeDeleted=true 才把已删除的条目一起返回。',
+      '按日期范围、标签、完成状态或关键词查询任务。默认不含回收站条目；countOnly 只返回数量，groupByTag 返回各标签计数，includeDeleted=true 才把已删除的条目一起返回。只问未完成待办传 done=false。向用户汇报例行待办时：只列当月、上个月及逾期未完成的，更远的未来待办不逐条列出；用户按主题/关键词查历史时照常全列。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1403,8 +1406,368 @@ export const TOOL_DEFS = [
 
 /* ------------------------------------------------------------------- host */
 
+/* --------------------------------------- dida (TickTick) import helpers */
+
+const didaUploads = new Map(); // token -> { path, at }
+
+/** Fast lookups first (env vars + home). Registry probing is done only as a
+ *  fallback by didaRegistryPaths() — `reg query /s` can take seconds per call. */
+function didaCandidatePaths() {
+  const list = [];
+  const appdata = process.env.APPDATA;
+  const local = process.env.LOCALAPPDATA;
+  const home = homedir();
+  if (appdata) {
+    list.push(path.join(appdata, 'Tick_Tick', 'TickTick.db'));
+    list.push(path.join(appdata, 'Dida365', 'TickTick.db'));
+  }
+  if (local) {
+    list.push(path.join(local, 'Tick_Tick', 'TickTick.db'));
+    list.push(path.join(local, 'Dida365', 'TickTick.db'));
+  }
+  list.push(path.join(home, 'TickTick', 'TickTick.db'));
+  list.push(path.join(home, 'Tick_Tick', 'TickTick.db'));
+  return list;
+}
+
+let didaRegistryCache = null;
+
+/** Slow fallback: ask the Uninstall registry where TickTick is installed.
+ *  Only consulted when none of the fast paths had a database. */
+function didaRegistryPaths() {
+  if (process.platform !== 'win32') return [];
+  if (didaRegistryCache) return didaRegistryCache;
+  const list = [];
+  const roots = [
+    'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+  ];
+  for (const rootKey of roots) {
+    for (const needle of ['TickTick', '滴答清单', 'Dida365']) {
+      let out = '';
+      try {
+        out = execFileSync('reg', ['query', rootKey, '/s', '/f', needle], { encoding: 'utf8', timeout: 1500, windowsHide: true });
+      } catch (e) { out = ''; }
+      if (!out) continue;
+      const re = /InstallLocation\s+REG_\w+\s+([^\r\n]+)/g;
+      let m;
+      while ((m = re.exec(out))) {
+        const loc = m[1].trim().replace(/^"|"$/g, '');
+        if (!loc) continue;
+        list.push(path.join(loc, 'TickTick.db'));
+        list.push(path.join(loc, 'data', 'TickTick.db'));
+        list.push(path.join(loc, 'resources', 'TickTick.db'));
+      }
+    }
+  }
+  const seen = new Set();
+  const out = [];
+  for (const p of list) {
+    const k = String(p).toLowerCase();
+    if (!seen.has(k)) { seen.add(k); out.push(p); }
+  }
+  didaRegistryCache = out;
+  return out;
+}
+
+function didaInspect(dbPath) {
+  const out = { path: dbPath, exists: false, tasks: 0, done: 0, undone: 0, error: null, mtime: null, size: null };
+  try {
+    const st = fs.statSync(dbPath);
+    if (!st.isFile()) return out;
+    out.exists = true;
+    out.mtime = st.mtimeMs;
+    out.size = st.size;
+  } catch (e) { return out; }
+  let src = null;
+  try {
+    src = new DatabaseSync(dbPath);
+    try { src.exec('PRAGMA query_only = ON'); } catch (e) { /* ignore */ }
+    const has = src.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='TaskModel'").get();
+    if (!has) { out.error = 'no_taskmodel'; return out; }
+    const rows = src.prepare('SELECT deleted, status FROM TaskModel').all();
+    for (const r of rows) {
+      if (Number(r.deleted || 0) !== 0) continue;
+      const s = Number(r.status || 0);
+      if (s === -1) continue;
+      out.tasks += 1;
+      if (s === 2) out.done += 1; else out.undone += 1;
+    }
+  } catch (e) {
+    out.error = String((e && e.message) || e);
+  } finally {
+    try { if (src) src.close(); } catch (e) { /* ignore */ }
+  }
+  return out;
+}
+
+function didaCleanupUploads() {
+  const now = Date.now();
+  for (const [token, info] of didaUploads) {
+    if (now - info.at > 15 * 60 * 1000) {
+      try { fs.unlinkSync(info.path); } catch (e) { /* ignore */ }
+      didaUploads.delete(token);
+    }
+  }
+}
+
+/** Add "how many are already imported / how many are new" so the preview can
+ *  say「本次将新增 N 条」instead of only the source library's total. */
+function didaAttachPlan(info) {
+  if (!info || !info.exists || info.error) return info;
+  try {
+    const plan = didaBuildPlan(info.path, {});
+    info.already = plan.skipped.already || 0;
+    info.willImport = plan.items.length;
+    const newDone = plan.items.filter(function (it) { return it.done; }).length;
+    info.newDone = newDone;
+    info.newUndone = plan.items.length - newDone;
+  } catch (e) {
+    info.already = 0;
+    info.willImport = info.tasks || 0;
+    info.newDone = info.done || 0;
+    info.newUndone = info.undone || 0;
+  }
+  return info;
+}
+
+function didaScan(params) {
+  const input = params || {};
+  didaCleanupUploads();
+  if (input.dataB64) {
+    let buf;
+    try { buf = Buffer.from(String(input.dataB64 || ''), 'base64'); } catch (e) { buf = Buffer.alloc(0); }
+    if (!buf.length || buf.length > 200 * 1024 * 1024) throw new Error('文件太大或内容为空');
+    if (buf.subarray(0, 15).toString('latin1') !== 'SQLite format 3') throw new Error('选中的不是 SQLite 数据库文件（需要 TickTick.db）');
+    fs.mkdirSync(STORE_DIR, { recursive: true });
+    const token = 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const p = path.join(STORE_DIR, 'dida-upload-' + token + '.db');
+    fs.writeFileSync(p, buf);
+    didaUploads.set(token, { path: p, at: Date.now() });
+    const info = didaAttachPlan(didaInspect(p));
+    info.token = token;
+    info.name = String(input.name || 'TickTick.db');
+    info.uploaded = true;
+    return { candidates: [info] };
+  }
+  let paths;
+  let explicit = false;
+  if (input.path) { paths = [String(input.path)]; explicit = true; } else { paths = didaCandidatePaths(); }
+  const candidates = [];
+  const seen = new Set();
+  const consider = function (p) {
+    const info = didaInspect(p);
+    if (!info.exists) return;
+    if (info.error === 'no_taskmodel' && !explicit) return;
+    const k = String(p).toLowerCase();
+    if (seen.has(k)) return;
+    seen.add(k);
+    candidates.push(didaAttachPlan(info));
+  };
+  paths.forEach(consider);
+  // Registry probing is slow (`reg query /s`): only run it when the fast paths found nothing.
+  if (!explicit && !candidates.length) didaRegistryPaths().forEach(consider);
+  return { candidates, explicit };
+}
+
+function didaParseTags(raw) {
+  if (raw == null) return [];
+  const s = String(raw).trim();
+  if (!s) return [];
+  let parsed = null;
+  try { parsed = JSON.parse(s); } catch (e) { parsed = null; }
+  if (Array.isArray(parsed)) {
+    const out = [];
+    for (const t of parsed) {
+      const name = String(t == null ? '' : t).trim();
+      if (name && out.indexOf(name) < 0) out.push(name);
+    }
+    return out;
+  }
+  if (typeof parsed === 'string') return parsed.trim() ? [parsed.trim()] : [];
+  return s.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+}
+
+function didaDatePart(v) {
+  if (v == null) return '';
+  const s = String(v).trim();
+  if (!s || s === '0' || s === 'null') return '';
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+  if (m) return m[1];
+  if (/^\d{12,14}$/.test(s)) {
+    const n = Number(s);
+    const d = new Date(n);
+    if (!Number.isNaN(d.getTime())) return dateKeyOf(d);
+  }
+  return '';
+}
+
+function didaDateTimeText(v) {
+  if (v == null) return '';
+  const s = String(v).trim();
+  if (!s) return '';
+  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/.exec(s);
+  if (m) return m[1] + 'T' + m[2];
+  const m2 = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+  if (m2) return m2[1] + 'T12:00:00';
+  return '';
+}
+
+/** Read TickTick rows → calendar-lite item drafts. Pure read on the source DB. */
+function didaBuildPlan(srcPath, params) {
+  ensureDb();
+  const input = params || {};
+  const opts = { onlyDone: !!input.onlyDone, skipUndoneBefore: String(input.skipUndoneBefore || '') };
+  const existing = new Set();
+  for (const r of db.prepare("SELECT external_id FROM items WHERE source = 'dida' AND external_id IS NOT NULL AND external_id <> ''").all()) {
+    existing.add(String(r.external_id));
+  }
+  const src = new DatabaseSync(srcPath);
+  let rows;
+  try {
+    try { src.exec('PRAGMA query_only = ON'); } catch (e) { /* ignore */ }
+    const cols = new Set(src.prepare('PRAGMA table_info(TaskModel)').all().map(function (r) { return r.name; }));
+    if (!cols.size) throw new Error('这个数据库里没有 TaskModel 表（不像滴答桌面版数据库）');
+    rows = src.prepare('SELECT * FROM TaskModel').all();
+  } finally {
+    try { src.close(); } catch (e) { /* ignore */ }
+  }
+  const today = todayKey();
+  const skipped = { deleted: 0, abandoned: 0, empty_title: 0, already: 0, cutoff: 0 };
+  const items = [];
+  for (const row of rows) {
+    if (Number(row.deleted || 0) !== 0) { skipped.deleted += 1; continue; }
+    let status = 0;
+    try { status = Number(row.status || 0); } catch (e) { status = 0; }
+    if (status === -1) { skipped.abandoned += 1; continue; }
+    const done = status === 2;
+    let title = String(row.title || '').trim();
+    const note = row.content == null ? '' : String(row.content);
+    if (!title) {
+      const first = (note.trim().split(/\r?\n/)[0] || '').trim();
+      title = first ? first.slice(0, 200) : '';
+    }
+    if (!title) { skipped.empty_title += 1; continue; }
+    const extId = String(row.id == null ? '' : row.id).trim();
+    if (extId && existing.has(extId)) { skipped.already += 1; continue; }
+    const date = didaDatePart(row.startDate) || didaDatePart(row.dueDate) || didaDatePart(row.createdTime) || today;
+    if (opts.onlyDone && !done) { skipped.cutoff += 1; continue; }
+    if (opts.skipUndoneBefore && !done && date < opts.skipUndoneBefore) { skipped.cutoff += 1; continue; }
+    let doneAt = null;
+    if (done) {
+      doneAt = didaDateTimeText(row.completedTime) || (date + 'T12:00:00');
+    }
+    const createdText = didaDateTimeText(row.createdTime) || (today + 'T' + pad2(new Date().getHours()) + ':' + pad2(new Date().getMinutes()) + ':' + pad2(new Date().getSeconds()));
+    items.push({
+      externalId: extId || null,
+      title: title.slice(0, 200),
+      date: date,
+      note: note,
+      done: done,
+      doneAt: doneAt,
+      createdAt: createdText,
+      tags: didaParseTags(row.tag),
+    });
+  }
+  return { rows: rows.length, skipped: skipped, items: items };
+}
+
+function didaSummaryOf(plan) {
+  const items = plan.items;
+  const done = items.filter(function (it) { return it.done; }).length;
+  const byYear = {};
+  const tags = {};
+  for (const it of items) {
+    const y = it.date.slice(0, 4);
+    byYear[y] = (byYear[y] || 0) + 1;
+    for (const t of it.tags) tags[t] = (tags[t] || 0) + 1;
+  }
+  const tagSorted = {};
+  for (const k of Object.keys(tags).sort(function (a, b) { return tags[b] - tags[a]; })) tagSorted[k] = tags[k];
+  return {
+    ticktickRows: plan.rows,
+    skipped: plan.skipped,
+    willImport: items.length,
+    done: done,
+    undone: items.length - done,
+    byYear: byYear,
+    tags: tagSorted,
+    samples: items.slice(0, 8).map(function (it) { return { title: it.title, date: it.date, done: it.done, tags: it.tags }; }),
+  };
+}
+
+function didaBackupFile() {
+  fs.mkdirSync(path.join(STORE_DIR, 'backups'), { recursive: true });
+  const stamp = todayKey().replace(/-/g, '') + '-' + pad2(new Date().getHours()) + pad2(new Date().getMinutes()) + pad2(new Date().getSeconds());
+  const target = path.join(STORE_DIR, 'backups', 'calendar-lite.pre-dida-import-' + stamp + '.db');
+  let finalPath = target;
+  let n = 1;
+  while (fs.existsSync(finalPath)) { finalPath = target.replace(/\.db$/, '-' + n + '.db'); n += 1; }
+  // VACUUM INTO writes a consistent snapshot of the live database.
+  db.exec("VACUUM INTO '" + finalPath.replace(/'/g, "''") + "'");
+  return finalPath;
+}
+
+function didaImport(params) {
+  ensureDb();
+  const input = params || {};
+  let srcPath = '';
+  if (input.token) {
+    didaCleanupUploads();
+    const info = didaUploads.get(String(input.token));
+    if (!info) throw new Error('上传的文件已过期，请重新选择');
+    srcPath = info.path;
+  } else if (input.path) {
+    srcPath = String(input.path);
+    if (!fs.existsSync(srcPath)) throw new Error('找不到滴答数据库：' + srcPath);
+  } else {
+    throw new Error('缺少要导入的滴答数据库');
+  }
+  const plan = didaBuildPlan(srcPath, input);
+  const summary = didaSummaryOf(plan);
+  if (!plan.items.length) {
+    return Object.assign({ inserted: 0, backupPath: null }, summary);
+  }
+  const backupPath = didaBackupFile();
+  let nextSort = (db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS m FROM tags').get() || {}).m;
+  nextSort = Number(nextSort == null ? -1 : nextSort) + 1;
+  const tagSet = new Set(db.prepare('SELECT name FROM tags').all().map(function (r) { return r.name; }));
+  const insertItem = db.prepare(
+    "INSERT INTO items (id, title, date, time, note, done, done_at, deleted, sort_order, created_at, source, external_id) VALUES (?, ?, ?, '', ?, ?, ?, 0, 0, ?, 'dida', ?)",
+  );
+  const insertTag = db.prepare('INSERT OR IGNORE INTO tags (name, sort_order) VALUES (?, ?)');
+  const linkTag = db.prepare('INSERT OR IGNORE INTO item_tags (item_id, tag_name) VALUES (?, ?)');
+  let inserted = 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const it of plan.items) {
+      if (it.externalId) {
+        const exists = db.prepare("SELECT 1 AS x FROM items WHERE source = 'dida' AND external_id = ? LIMIT 1").get(it.externalId);
+        if (exists) { summary.skipped.already += 1; summary.willImport -= 1; continue; }
+      }
+      const id = newId();
+      insertItem.run(id, it.title, it.date, it.note, it.done ? 1 : 0, it.doneAt, it.createdAt, it.externalId);
+      for (const t of it.tags) {
+        if (!tagSet.has(t)) { insertTag.run(t, nextSort); tagSet.add(t); nextSort += 1; }
+        linkTag.run(id, t);
+      }
+      inserted += 1;
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch (e2) { /* ignore */ }
+    throw e;
+  }
+  if (input.token) {
+    try { fs.unlinkSync(srcPath); } catch (e) { /* ignore */ }
+    didaUploads.delete(String(input.token));
+  }
+  return Object.assign({ inserted: inserted, backupPath: backupPath }, summary);
+}
+
 /** Internal surface used by tests/*.mjs; not part of the plugin contract. */
-export const __internals = { summaryTasks, summaryRangeFor, dateKeyOf };
+export const __internals = { summaryTasks, summaryRangeFor, dateKeyOf, didaScan, didaImport, didaCandidatePaths };
 
 export const inject = ['webServer', 'tools'];
 
@@ -1622,5 +1985,63 @@ export function apply(ctx) {
         },
       }),
     'calendar-lite summary route',
+  );
+
+  // In-app TickTick/Dida migration: scan finds candidate TickTick.db files and
+  // previews counts without touching anything; import backs the calendar DB up
+  // and writes in one transaction. Host does it all — no agent, no terminal.
+  ctx.effect(
+    () =>
+      webServer.register({
+        kind: 'exact',
+        auth: 'required',
+        path: ROUTE_DIDA_SCAN,
+        handler: async (req, res) => {
+          try {
+            if (req.method !== 'POST') {
+              sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
+              return;
+            }
+            if (!sameOrigin(req)) {
+              sendJson(res, 403, { ok: false, error: 'forbidden' });
+              return;
+            }
+            const text = await readBody(req, 200 * 1024 * 1024);
+            const payload = text ? JSON.parse(text) : {};
+            sendJson(res, 200, Object.assign({ ok: true }, didaScan(payload)));
+          } catch (error) {
+            sendJson(res, 400, { ok: false, error: String((error && error.message) || error) });
+          }
+        },
+      }),
+    'calendar-lite dida scan route',
+  );
+
+  ctx.effect(
+    () =>
+      webServer.register({
+        kind: 'exact',
+        auth: 'required',
+        path: ROUTE_DIDA_IMPORT,
+        handler: async (req, res) => {
+          try {
+            if (req.method !== 'POST') {
+              sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
+              return;
+            }
+            if (!sameOrigin(req)) {
+              sendJson(res, 403, { ok: false, error: 'forbidden' });
+              return;
+            }
+            const text = await readBody(req);
+            const payload = text ? JSON.parse(text) : {};
+            const result = didaImport(payload);
+            sendJson(res, 200, Object.assign({ ok: true }, result));
+          } catch (error) {
+            sendJson(res, 400, { ok: false, error: String((error && error.message) || error) });
+          }
+        },
+      }),
+    'calendar-lite dida import route',
   );
 }

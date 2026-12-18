@@ -2,6 +2,18 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)；本文件写法参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.0] - 2026-12-18
+
+### 新增
+
+- 把使用惯例写进插件本身，不再只依赖本机的长期记忆：
+  - `cltask` skill 增补「写入前先查重（含已完成；最近几个月 + 未来已预记条目）」「标题沿用最近同类条目」「相对日期推算惯例（星期用代码验算，下周取次周周一，下个月取月初，多笔付款约 7 天间隔，没写日期记今天并说明）」「查待办口径：列出当月、上个月及逾期未完成的，更远未来不逐条列，按主题查历史照常全列」；
+  - `calendar_query` 的 description 补上待办汇报口径与 `done=false` 用法；`calendar_add` / `calendar_add_many` 的 description 补「写前先查重」；
+  - skill 的 description 补「写入前先查重」；日期示例里的固定年份改成「按当前年份」。
+- README 新增「安装」一节（桌面版：「插件」页 → 右上角「+ 添加插件」→ 搜 dsh-calendar-lite）；原「功能」与新增的使用说明合并为「功能与使用」一节（日历视图 / 任务视图 / 摘要 / 搜索 / 回收站 / 设置 / 用 AI 记查写 / 常见问题），内嵌三张界面截图；`/cltask` 与 `@` 选标签并入其中；「兼容性与升级」精简为面向使用者的三句（技术细节留在 CHANGELOG）。
+- 新增「从滴答清单迁移」：`docs/migrate-from-ticktick.md`（给 Agent 的执行指引：先选路 A 插件按钮 / B 脚本兜底）与 `scripts/import-dida.py`（通用迁移脚本：默认 dry-run，`--apply` 才写；只读 TickTick.db，写前用 SQLite 在线备份 API 备份 calendar-lite.db；按 external_id 幂等；保留 doneAt / 标签 / 备注；在 DSH 运行时加 `--force` 即可直接导入——SQLite WAL 多连接并发，实测成功；旧的 `--wait-for-shutdown` 等待窗口方案会被 DSH 退出连带结束，已标注不推荐）；README 加对应小节；`scripts/` 已加入 npm `files`。
+- 设置 → 数据新增「**从滴答清单导入**」：宿主自动探测滴答本机数据库（`%APPDATA%\Tick_Tick`、`%LOCALAPPDATA%`、注册表里滴答安装目录等），预览条数（共 X 条、已完成 / 未完成）后由用户确认；找不到时可从文件选择框选 `TickTick.db`；导入由宿主完成（自动备份 → 事务写入 → 结果提示），不退出 DSH、不需 agent；按钮在请求期间禁用，导入按 external_id 幂等（重复点不会翻倍）。新增宿主路由 `POST /calendar-lite/dida-scan`、`POST /calendar-lite/dida-import`。
+
 ## [0.1.9] - 2026-12-17
 
 ### 安全

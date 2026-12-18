@@ -2019,6 +2019,143 @@
   function SettingsView(props) {
     const [tab, setTab] = useState('calendar');
     const settings = props.settings;
+    const [didaOpen, setDidaOpen] = useState(false);
+    const [didaBusy, setDidaBusy] = useState('');
+    const [didaError, setDidaError] = useState('');
+    const [didaCandidates, setDidaCandidates] = useState([]);
+    const [didaResult, setDidaResult] = useState(null);
+    const didaFileRef = useRef(null);
+
+    async function didaScan(payload) {
+      setDidaBusy('scan');
+      setDidaError('');
+      setDidaResult(null);
+      setDidaOpen(true);
+      try {
+        const data = await apiPost('/dida-scan', payload || {});
+        if (!data || data.ok !== true) throw new Error((data && data.error) || '扫描失败');
+        setDidaCandidates(Array.isArray(data.candidates) ? data.candidates : []);
+      } catch (e) {
+        setDidaCandidates([]);
+        setDidaError(String((e && e.message) || e));
+      } finally {
+        setDidaBusy('');
+      }
+    }
+
+    async function didaImport(candidate) {
+      setDidaBusy('import');
+      setDidaError('');
+      try {
+        const payload = candidate.token ? { token: candidate.token } : { path: candidate.path };
+        const data = await apiPost('/dida-import', payload);
+        if (!data || data.ok !== true) throw new Error((data && data.error) || '导入失败');
+        setDidaResult(data);
+        if (typeof props.onImported === 'function') props.onImported();
+      } catch (e) {
+        setDidaError(String((e && e.message) || e));
+      } finally {
+        setDidaBusy('');
+      }
+    }
+
+    function didaPickFile(event) {
+      const file = event.target.files && event.target.files[0];
+      event.target.value = '';
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function () {
+        const text = String(reader.result || '');
+        const idx = text.indexOf(',');
+        didaScan({ dataB64: idx >= 0 ? text.slice(idx + 1) : '', name: file.name });
+      };
+      reader.onerror = function () { setDidaError('读取文件失败'); };
+      reader.readAsDataURL(file);
+    }
+
+    function didaModal() {
+      if (!didaOpen) return null;
+      const overlay = { position: 'fixed', inset: 0, background: 'rgba(20,22,26,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999 };
+      const card = { width: 560, maxWidth: '92vw', maxHeight: '82vh', overflow: 'auto', background: '#fff', borderRadius: 12, boxShadow: '0 12px 40px rgba(0,0,0,.25)', padding: '18px 20px', color: '#2D3036', fontSize: 13, lineHeight: 1.6 };
+      const primary = { background: '#2D3036', color: '#fff', border: 'none', borderRadius: 6, padding: '6px 14px', cursor: 'pointer', fontSize: 13 };
+      const ghost = { background: 'transparent', color: '#2D3036', border: '1px solid #D5D9DF', borderRadius: 6, padding: '6px 14px', cursor: 'pointer', fontSize: 13 };
+      const close = function () {
+        if (didaBusy) return;
+        setDidaOpen(false);
+        setDidaError('');
+        setDidaResult(null);
+      };
+      let body;
+      if (didaError) {
+        body = h('div', null,
+          h('div', { style: { color: '#C0392B', whiteSpace: 'pre-wrap' } }, didaError),
+          h('div', { style: { marginTop: 14, textAlign: 'right' } }, h('button', { style: ghost, onClick: close }, '关闭'))
+        );
+      } else if (didaResult) {
+        const r = didaResult;
+        const added = Number(r.inserted) || 0;
+        const skippedAlready = (r.skipped && Number(r.skipped.already)) || 0;
+        body = h('div', null,
+          h('div', { style: { fontWeight: 600, marginBottom: 6 } }, added > 0 ? '导入完成' : '没有新任务可导入'),
+          added > 0
+            ? h('div', null, '已导入 ' + String(added) + ' 条任务（已完成 ' + String(r.done) + ' / 未完成 ' + String(r.undone) + '）。')
+            : h('div', null, '滴答库里的任务已经全部在这里了' + (skippedAlready ? '（已存在 ' + String(skippedAlready) + ' 条）' : '') + '。'),
+          (r.skipped && (r.skipped.already || 0) > 0) ? h('div', { style: { color: '#6B7280' } }, '已存在而跳过的：' + String(r.skipped.already) + ' 条') : null,
+          r.backupPath ? h('div', { style: { color: '#6B7280', wordBreak: 'break-all', marginTop: 4 } }, '已备份原数据库：' + r.backupPath) : null,
+          h('div', { style: { marginTop: 14, textAlign: 'right' } }, h('button', { style: primary, onClick: close }, '知道了'))
+        );
+      } else if (didaBusy === 'import') {
+        body = h('div', { style: { padding: '10px 0' } }, '正在导入，请稍候…');
+      } else if (didaBusy === 'scan') {
+        body = h('div', { style: { padding: '10px 0' } }, '正在查找滴答数据库…');
+      } else if (!didaCandidates.length) {
+        body = h('div', null,
+          h('div', null, '没有在这台电脑上找到滴答清单的数据库。'),
+          h('div', { style: { color: '#6B7280', marginTop: 4 } }, '请确认已安装滴答清单电脑版并登录过；也可以手动选择 TickTick.db 文件。'),
+          h('div', { style: { marginTop: 14, display: 'flex', gap: 8, justifyContent: 'flex-end' } },
+            h('button', { style: ghost, onClick: close }, '关闭'),
+            h('button', { style: ghost, onClick: function () { if (didaFileRef.current) didaFileRef.current.click(); } }, '选择 TickTick.db 文件…'),
+            h('button', { style: primary, onClick: function () { didaScan({}); } }, '重新扫描')
+          )
+        );
+      } else {
+        body = h('div', null,
+          h('div', { style: { color: '#6B7280' } }, '找到滴答清单数据库，确认要导入吗？'),
+          didaCandidates.map(function (c, i) {
+            const already = Number(c.already) || 0;
+            const willImport = typeof c.willImport === 'number' ? c.willImport : Math.max(0, (Number(c.tasks) || 0) - already);
+            const newDone = c.newDone != null ? c.newDone : willImport;
+            const newUndone = c.newUndone != null ? c.newUndone : 0;
+            return h('div', { key: c.token || c.path || String(i), style: { border: '1px solid #E3E6EA', borderRadius: 8, padding: '10px 12px', marginTop: 8 } },
+              h('div', { style: { fontWeight: 600, wordBreak: 'break-all' } }, c.name || c.path),
+              c.name ? h('div', { style: { color: '#6B7280', fontSize: 12, wordBreak: 'break-all' } }, c.path) : null,
+              h('div', { style: { marginTop: 4 } }, '滴答库里共 ' + String(c.tasks) + ' 条任务（已完成 ' + String(c.done) + ' / 未完成 ' + String(c.undone) + '）'),
+              already > 0 ? h('div', { style: { color: '#6B7280' } }, '其中已导入过 ' + String(already) + ' 条（会跳过）') : null,
+              willImport > 0
+                ? h('div', { style: { marginTop: 2, fontWeight: 600 } }, '本次将新增 ' + String(willImport) + ' 条（已完成 ' + String(newDone) + ' / 未完成 ' + String(newUndone) + '）')
+                : h('div', { style: { marginTop: 2, color: '#6B7280' } }, '已全部导入，没有新任务需要导入'),
+              h('div', { style: { marginTop: 8 } },
+                willImport > 0
+                  ? h('button', { style: primary, disabled: !!didaBusy, onClick: function () { didaImport(c); } }, didaBusy === 'import' ? '导入中…' : '开始导入')
+                  : h('button', { style: Object.assign({}, primary, { opacity: .45, cursor: 'default' }), disabled: true }, '已全部导入')
+              )
+            );
+          }),
+          h('div', { style: { marginTop: 14, display: 'flex', gap: 8, justifyContent: 'flex-end' } },
+            h('button', { style: ghost, onClick: close, disabled: !!didaBusy }, '取消'),
+            h('button', { style: ghost, disabled: !!didaBusy, onClick: function () { didaScan({}); } }, '重新扫描'),
+            h('button', { style: ghost, disabled: !!didaBusy, onClick: function () { if (didaFileRef.current) didaFileRef.current.click(); } }, '选择其他文件…')
+          )
+        );
+      }
+      return h('div', { style: overlay, onClick: function (e) { if (e.target === e.currentTarget) close(); } },
+        h('div', { style: card },
+          h('div', { style: { fontSize: 16, fontWeight: 600, marginBottom: 10 } }, '从滴答清单导入'),
+          body,
+          h('input', { ref: didaFileRef, type: 'file', accept: '.db,application/octet-stream', style: { display: 'none' }, onChange: didaPickFile })
+        )
+      );
+    }
 
     function tabItem(key, label) {
       const on = tab === key;
@@ -2075,6 +2212,7 @@
 
     const dataPane = h('div', { style: S.settingsPane },
       row('数据位置', h('button', { style: S.btnGhost, onClick: props.onOpenDir }, '打开目录'), props.dataPath || 'SQLite 数据库位于 DSH 的 storages 目录'),
+      row('从滴答清单导入', h('button', { style: S.btnGhost, disabled: !!didaBusy, onClick: function () { didaScan({}); } }, didaBusy === 'scan' ? '读取中…' : '从滴答清单导入'), '把滴答清单桌面版里的历史任务搬进来（只读滴答数据；写前自动备份）'),
       row('更新节假日数据', h('button', { style: S.btnGhost, onClick: props.onRefreshHolidays }, '更新'), '联网抓取今年与明年的节假日安排'),
       row('导出 JSON', h('button', { style: S.btnGhost, onClick: props.onExportJson }, '导出'), '包含全部任务、标签与设置'),
       row('导出 CSV', h('button', { style: S.btnGhost, onClick: props.onExportCsv }, '导出'), '可用 Excel 直接打开')
@@ -2089,7 +2227,8 @@
       h('div', { style: S.settingsMain },
         h('div', { style: S.tvHead }, h('div', { style: S.tvTitle }, tab === 'calendar' ? '日历' : tab === 'tasks' ? '任务' : '数据')),
         tab === 'calendar' ? calendarPane : tab === 'tasks' ? tasksPane : dataPane
-      )
+      ),
+      didaModal()
     );
   }
 
@@ -3372,6 +3511,7 @@
                     onRefreshHolidays: refreshHolidayData,
                     onExportJson: exportJson,
                     onExportCsv: exportCsv,
+                    onImported: reload,
                   })
                 : h(Placeholder, { kind: view }),
         searchOpen ? h(SearchOverlay, {
